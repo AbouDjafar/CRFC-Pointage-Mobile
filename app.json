@@ -4,12 +4,12 @@
     "slug": "crfc-pointage",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/icon.png",
+    "icon": "./assets/images/logo_crfc_pointage.png",
     "scheme": "crfc-pointage",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "splash": {
-      "image": "./assets/images/icon.png",
+      "image": "./assets/images/logo_crfc_pointage.png",
       "resizeMode": "contain",
       "backgroundColor": "#1B3A6B"
     },
@@ -17,10 +17,14 @@
       "supportsTablet": false
     },
     "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/images/logo_crfc_pointage.png",
+        "backgroundColor": "#FFFFFF"
+      },
       "package": "com.jafdy.crfcpointage"
     },
     "web": {
-      "favicon": "./assets/images/icon.png"
+      "favicon": "./assets/images/logo_crfc_pointage.png"
     },
     "plugins": [
       [

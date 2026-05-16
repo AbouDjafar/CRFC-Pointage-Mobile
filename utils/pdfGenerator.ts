@@ -66,7 +66,7 @@ function buildIntroParagraphs(date: string): string[] {
 
 async function loadLetterheadBase64(): Promise<string | null> {
   try {
-    const asset = Asset.fromModule(require('@/assets/images/crfc_letterhead.jpg'));
+    const asset = Asset.fromModule(require('@/assets/images/crfc_template_background.jpg'));
     await asset.downloadAsync();
     if (!asset.localUri) return null;
     const b64 = await FileSystem.readAsStringAsync(asset.localUri, {
