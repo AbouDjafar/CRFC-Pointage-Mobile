@@ -1,120 +1,110 @@
-import * as XLSX from "xlsx";
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Sharing from 'expo-sharing';
+import * as XLSX from 'xlsx';
+import { AbsenceReason, DailyReport, Employee, User } from '@/types';
 
-import { AbsenceReason, DailyReport, Employee, User } from "@/types";
-import { saveBase64ToDownloads } from "@/utils/downloads";
-import {
-  getEmployeeLabel,
-  getReasonLabel,
-  getUserDisplayName,
-} from "@/utils/report";
-
-function formatShortDate(date: string) {
-  const [year, month, day] = date.split("-");
-  return `${day}/${month}/${year}`;
+function fmt(dateStr: string): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
-export async function exportExcelToDownloads(params: {
+export async function exportExcel(params: {
   reports: DailyReport[];
   employees: Employee[];
   absenceReasons: AbsenceReason[];
-  users: User[];
-  startLabel: string;
-  endLabel: string;
-}) {
-  const { reports, employees, absenceReasons, users, startLabel, endLabel } = params;
+  author: User;
+  periodStart: string;
+  periodEnd: string;
+}): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { reports, employees, absenceReasons, author, periodStart, periodEnd } = params;
 
-  const sortedReports = [...reports].sort((left, right) => left.date.localeCompare(right.date));
+    const getEmpName = (id: string) => employees.find((e) => e.id === id)?.fullName ?? 'Inconnu';
+    const getReasonLabel = (id: string) => absenceReasons.find((r) => r.id === id)?.label ?? 'Inconnu';
+    const sorted = [...reports].sort((a, b) => a.date.localeCompare(b.date));
 
-  const summaryRows = sortedReports.map((report) => ({
-    Date: formatShortDate(report.date),
-    Redacteur:
-      getUserDisplayName(users.find((user) => user.id === report.createdBy)) ||
-      "Agent",
-    Statut: report.status === "FINALIZED" ? "Finalise" : "Brouillon",
-    Retards: report.lateEntries.length,
-    Absences: report.absenceEntries.length,
-    Visiteurs: report.visitorCount,
-  }));
+    const totalLate = sorted.reduce((s, r) => s + r.lateEntries.length, 0);
+    const totalAbsent = sorted.reduce((s, r) => s + r.absenceEntries.length, 0);
+    const totalVisitors = sorted.reduce((s, r) => s + r.visitorCount, 0);
+    const totalLateMin = sorted.reduce((s, r) => s + r.lateEntries.reduce((a, e) => a + e.minutesLate, 0), 0);
+    const avgLateMin = totalLate > 0 ? Math.round(totalLateMin / totalLate) : 0;
 
-  const lateRows = sortedReports.flatMap((report) =>
-    report.lateEntries.map((entry) => ({
-      Date: formatShortDate(report.date),
-      Employe: getEmployeeLabel(entry.employeeId, employees),
-      "Heure d'arrivee": entry.arrivalTime,
-      "Minutes de retard": entry.minutesLate,
-      Note: entry.note || "",
-    })),
-  );
+    const synthData: (string | number)[][] = [
+      [`CRFC - Synthèse des Rapports de Pointage`],
+      [`Période : ${fmt(periodStart)} — ${fmt(periodEnd)}`],
+      [`Généré par : ${author.firstName} ${author.lastName} (${author.jobTitle})`],
+      [`Date d'export : ${new Date().toLocaleDateString('fr-FR')}`],
+      [],
+      ['Date', 'Retards', 'Absences', 'Visiteurs', 'Minutes de retard', 'Statut'],
+      ...sorted.map((r) => [
+        fmt(r.date),
+        r.lateEntries.length,
+        r.absenceEntries.length,
+        r.visitorCount,
+        r.lateEntries.reduce((s, e) => s + e.minutesLate, 0),
+        r.status === 'FINALIZED' ? 'Finalisé' : 'Brouillon',
+      ]),
+      [],
+      ['TOTAL', totalLate, totalAbsent, totalVisitors, totalLateMin, `${sorted.filter((r) => r.status === 'FINALIZED').length}/${sorted.length} finalisés`],
+    ];
 
-  const absenceRows = sortedReports.flatMap((report) =>
-    report.absenceEntries.map((entry) => ({
-      Date: formatShortDate(report.date),
-      Employe: getEmployeeLabel(entry.employeeId, employees),
-      Motif: getReasonLabel(entry.reasonId, absenceReasons),
-      Commentaire: entry.comment || "",
-    })),
-  );
+    const totauxData: (string | number)[][] = [
+      ['Indicateur', 'Valeur'],
+      ['Nombre de rapports', sorted.length],
+      ['Total retards', totalLate],
+      ['Total absences', totalAbsent],
+      ['Total incidents (retards + absences)', totalLate + totalAbsent],
+      ['Total visiteurs', totalVisitors],
+      ['Total minutes de retard', totalLateMin],
+      ['Retard moyen (min)', avgLateMin],
+      ['Rapports finalisés', sorted.filter((r) => r.status === 'FINALIZED').length],
+    ];
 
-  const totals = [
-    {
-      "Debut periode": startLabel,
-      "Fin periode": endLabel,
-      Rapports: sortedReports.length,
-      Retards: sortedReports.reduce(
-        (sum, report) => sum + report.lateEntries.length,
-        0,
+    const lateData: (string | number)[][] = [
+      ['Date', 'Noms et Prénoms', 'Heure d\'arrivée', 'Minutes de retard'],
+      ...sorted.flatMap((r) =>
+        r.lateEntries.map((e) => [fmt(r.date), getEmpName(e.employeeId), e.arrivalTime, e.minutesLate])
       ),
-      Absences: sortedReports.reduce(
-        (sum, report) => sum + report.absenceEntries.length,
-        0,
+    ];
+
+    const absenceData: (string | number)[][] = [
+      ['Date', 'Noms et Prénoms', 'Motif', 'Observations'],
+      ...sorted.flatMap((r) =>
+        r.absenceEntries.map((e) => [fmt(r.date), getEmpName(e.employeeId), getReasonLabel(e.reasonId), e.comment ?? ''])
       ),
-      Visiteurs: sortedReports.reduce(
-        (sum, report) => sum + report.visitorCount,
-        0,
-      ),
-    },
-  ];
+    ];
 
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(
-    workbook,
-    XLSX.utils.json_to_sheet(
-      summaryRows.length ? summaryRows : [{ Message: "Aucun rapport sur cette periode." }],
-    ),
-    "Synthese",
-  );
-  XLSX.utils.book_append_sheet(
-    workbook,
-    XLSX.utils.json_to_sheet(totals),
-    "Totaux",
-  );
-  XLSX.utils.book_append_sheet(
-    workbook,
-    XLSX.utils.json_to_sheet(
-      lateRows.length ? lateRows : [{ Message: "Aucun retard sur cette periode." }],
-    ),
-    "Retards",
-  );
-  XLSX.utils.book_append_sheet(
-    workbook,
-    XLSX.utils.json_to_sheet(
-      absenceRows.length ? absenceRows : [{ Message: "Aucune absence sur cette periode." }],
-    ),
-    "Absences",
-  );
+    const wb = XLSX.utils.book_new();
+    const wsSynth = XLSX.utils.aoa_to_sheet(synthData);
+    wsSynth['!cols'] = [{ wch: 14 }, { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 18 }, { wch: 14 }];
+    XLSX.utils.book_append_sheet(wb, wsSynth, 'Synthèse');
 
-  const base64 = XLSX.write(workbook, {
-    type: "base64",
-    bookType: "xlsx",
-  });
+    const wsTotaux = XLSX.utils.aoa_to_sheet(totauxData);
+    wsTotaux['!cols'] = [{ wch: 36 }, { wch: 16 }];
+    XLSX.utils.book_append_sheet(wb, wsTotaux, 'Totaux');
 
-  const fileName = `synthese-rapports-${startLabel}_${endLabel}.xlsx`;
-  const uri = await saveBase64ToDownloads({
-    fileName,
-    base64,
-    mimeType:
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  });
+    const wsLate = XLSX.utils.aoa_to_sheet(lateData);
+    wsLate['!cols'] = [{ wch: 14 }, { wch: 34 }, { wch: 16 }, { wch: 18 }];
+    XLSX.utils.book_append_sheet(wb, wsLate, 'Retards');
 
-  return { uri, fileName };
+    const wsAbsence = XLSX.utils.aoa_to_sheet(absenceData);
+    wsAbsence['!cols'] = [{ wch: 14 }, { wch: 34 }, { wch: 24 }, { wch: 32 }];
+    XLSX.utils.book_append_sheet(wb, wsAbsence, 'Absences');
+
+    const base64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
+    const fileName = `synthese-rapports-${periodStart}_${periodEnd}.xlsx`;
+    const fileUri = `${FileSystem.documentDirectory}${fileName}`;
+    await FileSystem.writeAsStringAsync(fileUri, base64, { encoding: FileSystem.EncodingType.Base64 });
+
+    const canShare = await Sharing.isAvailableAsync();
+    if (!canShare) return { success: false, error: 'Le partage n\'est pas disponible sur cette plateforme.' };
+    await Sharing.shareAsync(fileUri, {
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      dialogTitle: 'Exporter la synthèse Excel',
+      UTI: 'com.microsoft.excel.xlsx',
+    });
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, error: e?.message ?? 'Erreur lors de la génération Excel.' };
+  }
 }

@@ -1,418 +1,386 @@
-import { Feather } from "@expo/vector-icons";
-import * as Haptics from "expo-haptics";
-import React, { useMemo, useState } from "react";
+import { Feather } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
+import React, { useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
-  Alert,
-  Modal,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+  Alert, FlatList, KeyboardAvoidingView, Modal, Platform, ScrollView,
+  StyleSheet, Text, TextInput, TouchableOpacity, View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAuth } from '@/contexts/AuthContext';
+import { useData } from '@/contexts/DataContext';
+import { useColors } from '@/hooks/useColors';
+import { Employee } from '@/types';
 
-import { useAuth } from "@/contexts/AuthContext";
-import { useData } from "@/contexts/DataContext";
-import { useColors } from "@/hooks/useColors";
-import { getEmployeeLabel, getReasonLabel } from "@/utils/report";
-
-type EmployeeModalState = { id?: string; firstName: string; lastName: string } | null;
-type RecurringModalState = { employeeId: string; reasonId: string; comment: string } | null;
+type ModalType = 'add' | 'edit' | 'recurring' | null;
 
 export default function EmployeesScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
-  const {
-    ready,
-    employees,
-    absenceReasons,
-    recurringAbsences,
-    addEmployee,
-    updateEmployee,
-    toggleEmployeeActive,
-    createRecurringAbsence,
-    deleteRecurringAbsence,
-  } = useData();
+  const { employees, absenceReasons, addEmployee, updateEmployee, toggleEmployeeActive, setRecurringAbsence, removeRecurringAbsence, getRecurringAbsence } = useData();
 
-  const [query, setQuery] = useState("");
-  const [employeeModal, setEmployeeModal] = useState<EmployeeModalState>(null);
-  const [recurringModal, setRecurringModal] = useState<RecurringModalState>(null);
-  const [saving, setSaving] = useState(false);
+  const [search, setSearch] = useState('');
+  const [showInactive, setShowInactive] = useState(false);
+  const [modalType, setModalType] = useState<ModalType>(null);
+  const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null);
 
-  const isAdmin = user?.role === "ADMIN";
-  const topPad = Platform.OS === "web" ? 67 : insets.top;
-  const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
+  const [addFullName, setAddFullName] = useState('');
+  const [addFirstName, setAddFirstName] = useState('');
+  const [addLastName, setAddLastName] = useState('');
 
-  const filteredEmployees = useMemo(() => {
-    const normalizedQuery = query.trim().toLowerCase();
-    const base = [...employees].sort((left, right) => left.fullName.localeCompare(right.fullName));
-    if (!normalizedQuery) {
-      return base;
-    }
-    return base.filter((employee) =>
-      employee.fullName.toLowerCase().includes(normalizedQuery),
-    );
-  }, [employees, query]);
+  const [editFirstName, setEditFirstName] = useState('');
+  const [editLastName, setEditLastName] = useState('');
 
-  const availableForRecurring = useMemo(() => {
-    const used = new Set(recurringAbsences.map((entry) => entry.employeeId));
+  const [recurringReasonId, setRecurringReasonId] = useState('');
+  const [recurringComment, setRecurringComment] = useState('');
+
+  const isAdmin = user?.role === 'ADMIN';
+  const topPad = Platform.OS === 'web' ? 67 : insets.top;
+  const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return employees
-      .filter((employee) => employee.isActive && !used.has(employee.id))
-      .sort((left, right) => left.fullName.localeCompare(right.fullName));
-  }, [employees, recurringAbsences]);
+      .filter((e) => showInactive ? true : e.isActive)
+      .filter((e) => !q || e.fullName.toLowerCase().includes(q))
+      .sort((a, b) => a.fullName.localeCompare(b.fullName, 'fr'));
+  }, [employees, search, showInactive]);
 
-  const activeCount = employees.filter((employee) => employee.isActive).length;
+  const activeCount = employees.filter((e) => e.isActive).length;
+  const reviewCount = employees.filter((e) => e.needsReview && e.isActive).length;
 
-  const openEmployeeModal = (employeeId?: string) => {
-    if (!employeeId) {
-      setEmployeeModal({ firstName: "", lastName: "" });
-      return;
-    }
-    const employee = employees.find((item) => item.id === employeeId);
-    if (!employee) return;
-    setEmployeeModal({
-      id: employee.id,
-      firstName: employee.firstName,
-      lastName: employee.lastName,
+  const openAdd = () => {
+    setAddFullName(''); setAddFirstName(''); setAddLastName('');
+    setModalType('add');
+  };
+
+  const openEdit = (emp: Employee) => {
+    setSelectedEmployee(emp);
+    setEditFirstName(emp.firstName);
+    setEditLastName(emp.lastName);
+    setModalType('edit');
+  };
+
+  const openRecurring = (emp: Employee) => {
+    setSelectedEmployee(emp);
+    const existing = getRecurringAbsence(emp.id);
+    setRecurringReasonId(existing?.reasonId ?? absenceReasons[0]?.id ?? '');
+    setRecurringComment(existing?.comment ?? '');
+    setModalType('recurring');
+  };
+
+  const closeModal = () => { setModalType(null); setSelectedEmployee(null); };
+
+  const handleAdd = async () => {
+    const firstName = addFirstName.trim();
+    const lastName = addLastName.trim();
+    const fullName = `${lastName} ${firstName}`.trim();
+    if (!firstName || !lastName) { Alert.alert('Erreur', 'Le prénom et le nom sont requis.'); return; }
+    await addEmployee(fullName, firstName, lastName);
+    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    closeModal();
+  };
+
+  const handleEdit = async () => {
+    if (!selectedEmployee) return;
+    const fn = `${editLastName.trim()} ${editFirstName.trim()}`.trim();
+    await updateEmployee(selectedEmployee.id, {
+      firstName: editFirstName.trim(),
+      lastName: editLastName.trim(),
+      fullName: fn || selectedEmployee.fullName,
+      needsReview: false,
     });
+    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    closeModal();
   };
 
-  const handleSaveEmployee = async () => {
-    if (!employeeModal) return;
-    const firstName = employeeModal.firstName.trim();
-    const lastName = employeeModal.lastName.trim();
-    if (!firstName || !lastName) {
-      Alert.alert("Informations manquantes", "Nom et prenom sont obligatoires.");
-      return;
-    }
-
-    setSaving(true);
-    try {
-      if (employeeModal.id) {
-        await updateEmployee(employeeModal.id, { firstName, lastName });
-      } else {
-        await addEmployee({ firstName, lastName });
-      }
-      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setEmployeeModal(null);
-    } finally {
-      setSaving(false);
-    }
+  const handleToggleActive = (emp: Employee) => {
+    Alert.alert(emp.isActive ? 'Désactiver' : 'Activer', `${emp.isActive ? 'Désactiver' : 'Activer'} "${emp.fullName}" ?`, [
+      { text: 'Annuler', style: 'cancel' },
+      { text: 'Confirmer', onPress: async () => { await toggleEmployeeActive(emp.id); await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); } },
+    ]);
   };
 
-  const handleAddRecurring = async () => {
-    if (!recurringModal) return;
-    if (!recurringModal.employeeId || !recurringModal.reasonId) {
-      Alert.alert("Informations manquantes", "Employe et motif sont obligatoires.");
-      return;
-    }
+  const handleSaveRecurring = async () => {
+    if (!selectedEmployee || !recurringReasonId) return;
+    await setRecurringAbsence(selectedEmployee.id, recurringReasonId, recurringComment || undefined);
+    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    closeModal();
+  };
 
-    setSaving(true);
-    try {
-      const result = await createRecurringAbsence({
-        employeeId: recurringModal.employeeId,
-        reasonId: recurringModal.reasonId,
-        comment: recurringModal.comment.trim() || undefined,
-      });
-      if (!result.success) {
-        Alert.alert("Impossible d'ajouter", result.error || "Erreur.");
-        return;
-      }
-      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setRecurringModal(null);
-    } finally {
-      setSaving(false);
-    }
+  const handleRemoveRecurring = async () => {
+    if (!selectedEmployee) return;
+    await removeRecurringAbsence(selectedEmployee.id);
+    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    closeModal();
+  };
+
+  const renderEmployee = ({ item }: { item: Employee }) => {
+    const recurring = getRecurringAbsence(item.id);
+    const recurringLabel = recurring ? absenceReasons.find((r) => r.id === recurring.reasonId)?.label : null;
+
+    return (
+      <View style={[styles.empRow, { backgroundColor: colors.card, borderColor: item.isActive ? colors.border : colors.border + '60' }]}>
+        <View style={[styles.empAvatar, { backgroundColor: (item.isActive ? colors.primary : colors.mutedForeground) + '15' }]}>
+          <Text style={[styles.empAvatarText, { color: item.isActive ? colors.primary : colors.mutedForeground, fontFamily: 'Inter_700Bold' }]}>
+            {item.fullName.charAt(0).toUpperCase()}
+          </Text>
+        </View>
+        <View style={styles.empInfo}>
+          <View style={styles.empNameRow}>
+            <Text style={[styles.empName, { color: item.isActive ? colors.text : colors.mutedForeground, fontFamily: 'Inter_500Medium' }]} numberOfLines={1}>
+              {item.fullName}
+            </Text>
+            {item.needsReview && (
+              <View style={[styles.reviewBadge, { backgroundColor: colors.warning + '20', borderColor: colors.warning + '40' }]}>
+                <Feather name="alert-triangle" size={10} color={colors.warning} />
+              </View>
+            )}
+          </View>
+          {recurringLabel && (
+            <Text style={[styles.recurringLabel, { color: colors.absent, fontFamily: 'Inter_400Regular' }]}>
+              <Feather name="repeat" size={11} color={colors.absent} /> {recurringLabel}
+            </Text>
+          )}
+          {!item.isActive && (
+            <Text style={[styles.inactiveLabel, { color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }]}>Inactif</Text>
+          )}
+        </View>
+        {isAdmin && (
+          <View style={styles.empActions}>
+            {item.isActive && (
+              <TouchableOpacity onPress={() => openRecurring(item)} hitSlop={8}>
+                <Feather name="repeat" size={16} color={recurring ? colors.absent : colors.mutedForeground} />
+              </TouchableOpacity>
+            )}
+            {item.isActive && (
+              <TouchableOpacity onPress={() => openEdit(item)} hitSlop={8}>
+                <Feather name="edit-2" size={16} color={colors.primary} />
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity onPress={() => handleToggleActive(item)} hitSlop={8}>
+              <Feather name={item.isActive ? 'toggle-right' : 'toggle-left'} size={20} color={item.isActive ? colors.success : colors.mutedForeground} />
+            </TouchableOpacity>
+          </View>
+        )}
+      </View>
+    );
   };
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
-      <View style={[styles.header, { paddingTop: topPad + 12 }]}>
+      <View style={[styles.header, { backgroundColor: colors.primary, paddingTop: topPad + 12 }]}>
         <View style={styles.headerRow}>
-          <View style={styles.headerTextWrap}>
-            <Text style={[styles.headerTitle, { color: colors.text, fontFamily: "Inter_700Bold" }]}>
-              Employes
-            </Text>
-            <Text style={[styles.headerSubtitle, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
-              {activeCount} actif{activeCount > 1 ? "s" : ""} · {recurringAbsences.length} absent{recurringAbsences.length > 1 ? "s" : ""} recurrent{recurringAbsences.length > 1 ? "s" : ""}
+          <View>
+            <Text style={[styles.headerTitle, { color: '#fff', fontFamily: 'Inter_700Bold' }]}>Employés</Text>
+            <Text style={[styles.headerSub, { color: 'rgba(255,255,255,0.6)', fontFamily: 'Inter_400Regular' }]}>
+              {activeCount} actifs · {employees.length} au total
             </Text>
           </View>
-          {isAdmin ? (
-            <TouchableOpacity style={[styles.headerButton, { backgroundColor: `${colors.primary}14`, borderColor: `${colors.primary}28` }]} onPress={() => openEmployeeModal()} activeOpacity={0.82}>
-              <Feather name="user-plus" size={18} color={colors.primary} />
+          {isAdmin && (
+            <TouchableOpacity style={[styles.addBtn, { backgroundColor: 'rgba(255,255,255,0.2)' }]} onPress={openAdd} activeOpacity={0.8}>
+              <Feather name="user-plus" size={18} color="#fff" />
             </TouchableOpacity>
-          ) : null}
+          )}
         </View>
 
-        <View style={[styles.searchShell, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          <Feather name="search" size={16} color={colors.mutedForeground} />
+        {reviewCount > 0 && (
+          <View style={[styles.reviewBanner, { backgroundColor: colors.warning + '20', borderColor: colors.warning + '40' }]}>
+            <Feather name="alert-triangle" size={13} color={colors.warning} />
+            <Text style={[styles.reviewBannerText, { color: colors.warning, fontFamily: 'Inter_500Medium' }]}>
+              {reviewCount} employé{reviewCount > 1 ? 's' : ''} à vérifier
+            </Text>
+          </View>
+        )}
+
+        <View style={[styles.searchBar, { backgroundColor: 'rgba(255,255,255,0.15)', borderColor: 'rgba(255,255,255,0.2)' }]}>
+          <Feather name="search" size={16} color="rgba(255,255,255,0.7)" />
           <TextInput
-            style={[styles.searchInput, { color: colors.text, fontFamily: "Inter_400Regular" }]}
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Rechercher un employe"
-            placeholderTextColor={colors.mutedForeground}
+            style={[styles.searchInput, { color: '#fff', fontFamily: 'Inter_400Regular' }]}
+            value={search} onChangeText={setSearch}
+            placeholder="Rechercher..." placeholderTextColor="rgba(255,255,255,0.5)"
           />
+          {search.length > 0 && (
+            <TouchableOpacity onPress={() => setSearch('')} hitSlop={8}>
+              <Feather name="x" size={16} color="rgba(255,255,255,0.7)" />
+            </TouchableOpacity>
+          )}
+        </View>
+
+        <View style={styles.toggleRow}>
+          <TouchableOpacity
+            style={[styles.toggleBtn, { backgroundColor: !showInactive ? 'rgba(255,255,255,0.25)' : 'transparent' }]}
+            onPress={() => setShowInactive(false)} activeOpacity={0.7}
+          >
+            <Text style={[styles.toggleBtnText, { color: '#fff', fontFamily: !showInactive ? 'Inter_600SemiBold' : 'Inter_400Regular' }]}>Actifs</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.toggleBtn, { backgroundColor: showInactive ? 'rgba(255,255,255,0.25)' : 'transparent' }]}
+            onPress={() => setShowInactive(true)} activeOpacity={0.7}
+          >
+            <Text style={[styles.toggleBtnText, { color: '#fff', fontFamily: showInactive ? 'Inter_600SemiBold' : 'Inter_400Regular' }]}>Tous</Text>
+          </TouchableOpacity>
         </View>
       </View>
 
-      {!ready ? (
-        <View style={styles.centered}>
-          <ActivityIndicator color={colors.primary} size="large" />
-        </View>
-      ) : (
-        <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 24 }]} showsVerticalScrollIndicator={false}>
-          <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={styles.sectionHeader}>
-              <View style={[styles.iconWrap, { backgroundColor: `${colors.primary}14` }]}>
-                <Feather name="users" size={16} color={colors.primary} />
-              </View>
-              <View style={styles.sectionText}>
-                <Text style={[styles.sectionTitle, { color: colors.text, fontFamily: "Inter_600SemiBold" }]}>Liste des employes</Text>
-              </View>
+      <FlatList
+        data={filtered}
+        keyExtractor={(e) => e.id}
+        contentContainerStyle={[styles.list, { paddingBottom: bottomPad + 96 }]}
+        renderItem={renderEmployee}
+        ListEmptyComponent={
+          <View style={styles.empty}>
+            <Feather name="users" size={40} color={colors.border} />
+            <Text style={[styles.emptyText, { color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }]}>Aucun employé trouvé</Text>
+          </View>
+        }
+      />
+
+      <Modal visible={modalType !== null} animationType="slide" transparent>
+        <KeyboardAvoidingView style={styles.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+          <View style={[styles.modalSheet, { backgroundColor: colors.card }]}>
+            <View style={styles.modalHandle} />
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: colors.text, fontFamily: 'Inter_700Bold' }]}>
+                {modalType === 'add' && 'Ajouter un employé'}
+                {modalType === 'edit' && `Modifier — ${selectedEmployee?.fullName}`}
+                {modalType === 'recurring' && `Absence récurrente — ${selectedEmployee?.fullName}`}
+              </Text>
+              <TouchableOpacity onPress={closeModal} hitSlop={8}><Feather name="x" size={22} color={colors.mutedForeground} /></TouchableOpacity>
             </View>
-            {filteredEmployees.map((employee) => (
-              <View key={employee.id} style={[styles.employeeRow, { borderBottomColor: colors.border }]}>
-                <View style={styles.employeeMain}>
-                  <Text style={[styles.employeeName, { color: employee.isActive ? colors.text : colors.mutedForeground, fontFamily: "Inter_500Medium" }]}>
-                    {employee.fullName}
+
+            <ScrollView style={styles.modalBody} contentContainerStyle={styles.modalBodyContent} keyboardShouldPersistTaps="handled">
+              {(modalType === 'add' || modalType === 'edit') && (
+                <>
+                  <MField label="Prénom(s)" colors={colors}>
+                    <MInput
+                      value={modalType === 'add' ? addFirstName : editFirstName}
+                      onChange={modalType === 'add' ? setAddFirstName : setEditFirstName}
+                      placeholder="Prénom(s)" colors={colors}
+                    />
+                  </MField>
+                  <MField label="Nom de famille" colors={colors}>
+                    <MInput
+                      value={modalType === 'add' ? addLastName : editLastName}
+                      onChange={modalType === 'add' ? setAddLastName : setEditLastName}
+                      placeholder="NOM (en majuscules)" colors={colors}
+                    />
+                  </MField>
+                  <TouchableOpacity
+                    style={[styles.confirmBtn, { backgroundColor: colors.primary }]}
+                    onPress={modalType === 'add' ? handleAdd : handleEdit} activeOpacity={0.85}
+                  >
+                    <Text style={[styles.confirmBtnText, { color: '#fff', fontFamily: 'Inter_600SemiBold' }]}>
+                      {modalType === 'add' ? 'Ajouter' : 'Enregistrer'}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              )}
+
+              {modalType === 'recurring' && (
+                <>
+                  <Text style={[styles.recurringInfo, { color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }]}>
+                    Une absence récurrente sera automatiquement pré-remplie lors de la création de chaque nouveau rapport.
                   </Text>
-                  <View style={styles.badges}>
-                    {!employee.isActive ? <Badge label="Inactif" tone={colors.mutedForeground} background={colors.muted} /> : null}
-                    {employee.needsReview ? <Badge label="A verifier" tone={colors.warning} background={`${colors.warning}18`} /> : null}
+                  <Text style={[styles.fieldLabel, { color: colors.mutedForeground, fontFamily: 'Inter_500Medium' }]}>Motif</Text>
+                  <View style={styles.reasonList}>
+                    {absenceReasons.map((r) => (
+                      <TouchableOpacity key={r.id}
+                        style={[styles.reasonItem, { borderColor: recurringReasonId === r.id ? colors.absent : colors.border, backgroundColor: recurringReasonId === r.id ? colors.absent + '15' : colors.muted }]}
+                        onPress={() => setRecurringReasonId(r.id)} activeOpacity={0.7}
+                      >
+                        {recurringReasonId === r.id && <Feather name="check-circle" size={14} color={colors.absent} />}
+                        <Text style={[styles.reasonText, { color: recurringReasonId === r.id ? colors.absent : colors.text, fontFamily: 'Inter_500Medium' }]}>{r.label}</Text>
+                      </TouchableOpacity>
+                    ))}
                   </View>
-                </View>
-                {isAdmin ? (
-                  <View style={styles.employeeActions}>
-                    <TouchableOpacity onPress={() => openEmployeeModal(employee.id)} hitSlop={8}>
-                      <Feather name="edit-2" size={16} color={colors.secondary} />
+                  <MField label="Commentaire (optionnel)" colors={colors}>
+                    <TextInput
+                      style={[styles.commentInput, { borderColor: colors.border, backgroundColor: colors.muted, color: colors.text, fontFamily: 'Inter_400Regular' }]}
+                      value={recurringComment} onChangeText={setRecurringComment}
+                      placeholder="Ex: En mission longue durée" placeholderTextColor={colors.mutedForeground}
+                      multiline numberOfLines={3}
+                    />
+                  </MField>
+                  <TouchableOpacity style={[styles.confirmBtn, { backgroundColor: colors.absent }]} onPress={handleSaveRecurring} activeOpacity={0.85}>
+                    <Text style={[styles.confirmBtnText, { color: '#fff', fontFamily: 'Inter_600SemiBold' }]}>Enregistrer l'absence récurrente</Text>
+                  </TouchableOpacity>
+                  {getRecurringAbsence(selectedEmployee?.id ?? '') && (
+                    <TouchableOpacity style={[styles.removeBtn, { borderColor: colors.destructive }]} onPress={handleRemoveRecurring} activeOpacity={0.8}>
+                      <Feather name="trash-2" size={14} color={colors.destructive} />
+                      <Text style={[styles.removeBtnText, { color: colors.destructive, fontFamily: 'Inter_500Medium' }]}>Supprimer l'absence récurrente</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity onPress={() => toggleEmployeeActive(employee.id)} hitSlop={8}>
-                      <Feather name={employee.isActive ? "toggle-right" : "toggle-left"} size={20} color={employee.isActive ? colors.success : colors.mutedForeground} />
-                    </TouchableOpacity>
-                  </View>
-                ) : null}
-              </View>
-            ))}
-          </View>
-
-          <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={styles.sectionHeader}>
-              <View style={[styles.iconWrap, { backgroundColor: `${colors.absent}14` }]}>
-                <Feather name="repeat" size={16} color={colors.absent} />
-              </View>
-              <View style={styles.sectionText}>
-                <Text style={[styles.sectionTitle, { color: colors.text, fontFamily: "Inter_600SemiBold" }]}>Absents recurrents</Text>
-                <Text style={[styles.sectionHint, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>Charges automatiquement dans le rapport du jour</Text>
-              </View>
-              {isAdmin && availableForRecurring.length > 0 ? (
-                <TouchableOpacity
-                  style={[styles.smallButton, { backgroundColor: `${colors.absent}14`, borderColor: `${colors.absent}28` }]}
-                  onPress={() => setRecurringModal({ employeeId: availableForRecurring[0]?.id ?? "", reasonId: absenceReasons[0]?.id ?? "", comment: "" })}
-                >
-                  <Feather name="plus" size={16} color={colors.absent} />
-                </TouchableOpacity>
-              ) : null}
-            </View>
-            {recurringAbsences.length === 0 ? (
-              <Text style={[styles.emptyLine, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
-                Aucun absent recurrent configure.
-              </Text>
-            ) : (
-              recurringAbsences.map((entry) => (
-                <View key={entry.id} style={[styles.employeeRow, { borderBottomColor: colors.border }]}>
-                  <View style={styles.employeeMain}>
-                    <Text style={[styles.employeeName, { color: colors.text, fontFamily: "Inter_500Medium" }]}>
-                      {getEmployeeLabel(entry.employeeId, employees)}
-                    </Text>
-                    <Text style={[styles.employeeMeta, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
-                      {getReasonLabel(entry.reasonId, absenceReasons)}
-                      {entry.comment ? ` · ${entry.comment}` : ""}
-                    </Text>
-                  </View>
-                  {isAdmin ? (
-                    <TouchableOpacity onPress={() => deleteRecurringAbsence(entry.id)} hitSlop={8}>
-                      <Feather name="trash-2" size={16} color={colors.destructive} />
-                    </TouchableOpacity>
-                  ) : null}
-                </View>
-              ))
-            )}
-          </View>
-        </ScrollView>
-      )}
-
-      <Modal visible={employeeModal !== null} animationType="slide" transparent>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalSheet, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={[styles.modalHandle, { backgroundColor: colors.border }]} />
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: colors.text, fontFamily: "Inter_700Bold" }]}>
-                {employeeModal?.id ? "Modifier l'employe" : "Nouvel employe"}
-              </Text>
-              <TouchableOpacity onPress={() => setEmployeeModal(null)} hitSlop={8}>
-                <Feather name="x" size={20} color={colors.mutedForeground} />
-              </TouchableOpacity>
-            </View>
-            <View style={styles.modalBody}>
-              <Text style={[styles.fieldLabel, { color: colors.mutedForeground, fontFamily: "Inter_500Medium" }]}>Prenom</Text>
-              <TextInput
-                style={[styles.input, { backgroundColor: colors.muted, borderColor: colors.border, color: colors.text, fontFamily: "Inter_400Regular" }]}
-                value={employeeModal?.firstName ?? ""}
-                onChangeText={(value) => setEmployeeModal((current) => current ? { ...current, firstName: value } : current)}
-                placeholder="Prenom"
-                placeholderTextColor={colors.mutedForeground}
-              />
-              <Text style={[styles.fieldLabel, { color: colors.mutedForeground, fontFamily: "Inter_500Medium" }]}>Nom</Text>
-              <TextInput
-                style={[styles.input, { backgroundColor: colors.muted, borderColor: colors.border, color: colors.text, fontFamily: "Inter_400Regular" }]}
-                value={employeeModal?.lastName ?? ""}
-                onChangeText={(value) => setEmployeeModal((current) => current ? { ...current, lastName: value } : current)}
-                placeholder="Nom"
-                placeholderTextColor={colors.mutedForeground}
-              />
-              <TouchableOpacity style={[styles.primaryButton, { backgroundColor: colors.primary, opacity: saving ? 0.7 : 1 }]} onPress={handleSaveEmployee} disabled={saving}>
-                {saving ? <ActivityIndicator color="#FFFFFF" size="small" /> : <Text style={[styles.primaryButtonText, { color: "#FFFFFF", fontFamily: "Inter_600SemiBold" }]}>Enregistrer</Text>}
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      <Modal visible={recurringModal !== null} animationType="slide" transparent>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalSheet, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={[styles.modalHandle, { backgroundColor: colors.border }]} />
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: colors.text, fontFamily: "Inter_700Bold" }]}>Ajouter un absent recurrent</Text>
-              <TouchableOpacity onPress={() => setRecurringModal(null)} hitSlop={8}>
-                <Feather name="x" size={20} color={colors.mutedForeground} />
-              </TouchableOpacity>
-            </View>
-            <ScrollView style={styles.modalBody} keyboardShouldPersistTaps="handled">
-              <Text style={[styles.fieldLabel, { color: colors.mutedForeground, fontFamily: "Inter_500Medium" }]}>Employe</Text>
-              <View style={styles.optionList}>
-                {availableForRecurring.map((employee) => {
-                  const selected = employee.id === recurringModal?.employeeId;
-                  return (
-                    <TouchableOpacity
-                      key={employee.id}
-                      style={[styles.optionChip, { backgroundColor: selected ? `${colors.primary}14` : colors.muted, borderColor: selected ? `${colors.primary}30` : colors.border }]}
-                      onPress={() => setRecurringModal((current) => current ? { ...current, employeeId: employee.id } : current)}
-                    >
-                      <Text style={[styles.optionChipText, { color: selected ? colors.primary : colors.text, fontFamily: "Inter_500Medium" }]}>
-                        {employee.fullName}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-              <Text style={[styles.fieldLabel, { color: colors.mutedForeground, fontFamily: "Inter_500Medium", marginTop: 8 }]}>Motif</Text>
-              <View style={styles.optionList}>
-                {absenceReasons.map((reason) => {
-                  const selected = reason.id === recurringModal?.reasonId;
-                  return (
-                    <TouchableOpacity
-                      key={reason.id}
-                      style={[styles.optionChip, { backgroundColor: selected ? `${colors.absent}14` : colors.muted, borderColor: selected ? `${colors.absent}30` : colors.border }]}
-                      onPress={() => setRecurringModal((current) => current ? { ...current, reasonId: reason.id } : current)}
-                    >
-                      <Text style={[styles.optionChipText, { color: selected ? colors.absent : colors.text, fontFamily: "Inter_500Medium" }]}>
-                        {reason.label}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-              <Text style={[styles.fieldLabel, { color: colors.mutedForeground, fontFamily: "Inter_500Medium", marginTop: 8 }]}>Commentaire</Text>
-              <TextInput
-                style={[styles.textarea, { backgroundColor: colors.muted, borderColor: colors.border, color: colors.text, fontFamily: "Inter_400Regular" }]}
-                value={recurringModal?.comment ?? ""}
-                onChangeText={(value) => setRecurringModal((current) => current ? { ...current, comment: value } : current)}
-                placeholder="Commentaire optionnel"
-                placeholderTextColor={colors.mutedForeground}
-                multiline
-                numberOfLines={4}
-              />
-              <TouchableOpacity style={[styles.primaryButton, { backgroundColor: colors.absent, opacity: saving ? 0.7 : 1 }]} onPress={handleAddRecurring} disabled={saving}>
-                {saving ? <ActivityIndicator color="#FFFFFF" size="small" /> : <Text style={[styles.primaryButtonText, { color: "#FFFFFF", fontFamily: "Inter_600SemiBold" }]}>Ajouter</Text>}
-              </TouchableOpacity>
+                  )}
+                </>
+              )}
             </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
 }
 
-function Badge({ label, tone, background }: { label: string; tone: string; background: string }) {
+function MField({ label, children, colors }: { label: string; children: React.ReactNode; colors: any }) {
   return (
-    <View style={[styles.badge, { backgroundColor: background }]}>
-      <Text style={[styles.badgeText, { color: tone, fontFamily: "Inter_500Medium" }]}>{label}</Text>
+    <View style={{ marginBottom: 14 }}>
+      <Text style={[{ color: colors.mutedForeground, fontFamily: 'Inter_500Medium', fontSize: 13, marginBottom: 6 }]}>{label}</Text>
+      {children}
     </View>
+  );
+}
+
+function MInput({ value, onChange, placeholder, colors }: { value: string; onChange: (v: string) => void; placeholder: string; colors: any }) {
+  return (
+    <TextInput
+      style={[{ borderWidth: 1.5, borderRadius: 10, paddingHorizontal: 12, height: 48, fontSize: 15, borderColor: colors.border, backgroundColor: colors.muted, color: colors.text, fontFamily: 'Inter_400Regular' }]}
+      value={value} onChangeText={onChange} placeholder={placeholder} placeholderTextColor={colors.mutedForeground}
+    />
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  header: { paddingHorizontal: 16, paddingBottom: 12, gap: 14 },
-  headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
-  headerTextWrap: { flex: 1, gap: 4 },
-  headerTitle: { fontSize: 25 },
-  headerSubtitle: { fontSize: 13 },
-  headerButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
-    borderWidth: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  searchShell: {
-    height: 48,
-    borderWidth: 1,
-    borderRadius: 16,
-    paddingHorizontal: 14,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  searchInput: { flex: 1, height: "100%", fontSize: 14 },
-  centered: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24 },
-  content: { paddingHorizontal: 16, gap: 12 },
-  section: { borderRadius: 22, borderWidth: 1, padding: 16, gap: 12 },
-  sectionHeader: { flexDirection: "row", alignItems: "center", gap: 12 },
-  iconWrap: { width: 40, height: 40, borderRadius: 14, alignItems: "center", justifyContent: "center" },
-  sectionText: { flex: 1, gap: 2 },
-  sectionTitle: { fontSize: 16 },
-  sectionHint: { fontSize: 12, lineHeight: 17 },
-  smallButton: { width: 36, height: 36, borderRadius: 12, borderWidth: 1, alignItems: "center", justifyContent: "center" },
-  employeeRow: { flexDirection: "row", alignItems: "flex-start", gap: 12, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
-  employeeMain: { flex: 1, gap: 4 },
-  employeeName: { fontSize: 14 },
-  employeeMeta: { fontSize: 12, lineHeight: 17 },
-  badges: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  badge: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 4 },
-  badgeText: { fontSize: 11 },
-  employeeActions: { flexDirection: "row", alignItems: "center", gap: 12 },
-  emptyLine: { fontSize: 13 },
-  modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.45)", justifyContent: "flex-end" },
-  modalSheet: { borderTopLeftRadius: 26, borderTopRightRadius: 26, borderWidth: 1, borderBottomWidth: 0, maxHeight: "84%" },
-  modalHandle: { width: 44, height: 5, borderRadius: 999, alignSelf: "center", marginTop: 10 },
-  modalHeader: { paddingHorizontal: 18, paddingVertical: 16, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  modalTitle: { fontSize: 18 },
-  modalBody: { paddingHorizontal: 18, paddingBottom: 24 },
+  header: { paddingHorizontal: 16, paddingBottom: 12 },
+  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+  headerTitle: { fontSize: 22 },
+  headerSub: { fontSize: 13, marginTop: 2 },
+  addBtn: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  reviewBanner: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, marginBottom: 8 },
+  reviewBannerText: { fontSize: 12 },
+  searchBar: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 10, borderWidth: 1, paddingHorizontal: 12, height: 40, marginBottom: 8 },
+  searchInput: { flex: 1, fontSize: 14 },
+  toggleRow: { flexDirection: 'row', gap: 6 },
+  toggleBtn: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 8 },
+  toggleBtnText: { fontSize: 13 },
+  list: { padding: 12, gap: 8 },
+  empRow: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 12, borderWidth: 1, padding: 12 },
+  empAvatar: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  empAvatarText: { fontSize: 15 },
+  empInfo: { flex: 1, minWidth: 0 },
+  empNameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  empName: { fontSize: 14, flexShrink: 1 },
+  reviewBadge: { width: 18, height: 18, borderRadius: 9, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  recurringLabel: { fontSize: 11, marginTop: 2 },
+  inactiveLabel: { fontSize: 11, fontStyle: 'italic', marginTop: 2 },
+  empActions: { flexDirection: 'row', gap: 12, alignItems: 'center' },
+  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingTop: 60, gap: 10 },
+  emptyText: { fontSize: 14 },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
+  modalSheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '85%', paddingBottom: 32 },
+  modalHandle: { width: 36, height: 4, borderRadius: 2, backgroundColor: '#D0D5DD', alignSelf: 'center', marginTop: 10, marginBottom: 4 },
+  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 14 },
+  modalTitle: { fontSize: 16, flex: 1 },
+  modalBody: { paddingHorizontal: 20, paddingTop: 4 },
+  modalBodyContent: { paddingBottom: 28 },
+  recurringInfo: { fontSize: 13, lineHeight: 18, marginBottom: 14 },
   fieldLabel: { fontSize: 13, marginBottom: 8 },
-  input: { height: 50, borderWidth: 1, borderRadius: 16, paddingHorizontal: 14, fontSize: 14, marginBottom: 14 },
-  textarea: { minHeight: 108, borderWidth: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14, textAlignVertical: "top", marginBottom: 14 },
-  optionList: { gap: 8 },
-  optionChip: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 12 },
-  optionChipText: { fontSize: 14 },
-  primaryButton: { minHeight: 52, borderRadius: 18, alignItems: "center", justifyContent: "center", marginTop: 2 },
-  primaryButtonText: { fontSize: 15 },
+  reasonList: { gap: 8, marginBottom: 14 },
+  reasonItem: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, borderRadius: 10, borderWidth: 1.5 },
+  reasonText: { fontSize: 14, flex: 1 },
+  commentInput: { borderWidth: 1.5, borderRadius: 10, padding: 12, fontSize: 14, minHeight: 80, textAlignVertical: 'top' },
+  confirmBtn: { borderRadius: 12, paddingVertical: 14, alignItems: 'center', marginBottom: 12 },
+  confirmBtnText: { fontSize: 16 },
+  removeBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderWidth: 1.5, borderRadius: 12, paddingVertical: 12, marginBottom: 16 },
+  removeBtnText: { fontSize: 14 },
 });

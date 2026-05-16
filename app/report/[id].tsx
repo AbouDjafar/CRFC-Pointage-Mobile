@@ -1,329 +1,313 @@
-import { Feather } from "@expo/vector-icons";
-import * as Haptics from "expo-haptics";
-import { useLocalSearchParams, useRouter } from "expo-router";
-import React, { useMemo, useState } from "react";
+import { Feather } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
-  Alert,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+  ActivityIndicator, Alert, Platform, ScrollView,
+  StyleSheet, Text, TouchableOpacity, View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAuth, userFullName } from '@/contexts/AuthContext';
+import { useData } from '@/contexts/DataContext';
+import { useColors } from '@/hooks/useColors';
+import { generateAndSharePDF } from '@/utils/pdfGenerator';
 
-import { useAuth } from "@/contexts/AuthContext";
-import { useData } from "@/contexts/DataContext";
-import { useColors } from "@/hooks/useColors";
-import { formatLongFrenchDate } from "@/utils/date";
-import { exportReportPdfToDownloads } from "@/utils/pdfGenerator";
-import { getEmployeeLabel, getReasonLabel, getReportAuthorSummary } from "@/utils/report";
+function formatDate(dateStr: string): string {
+  const [year, month, day] = dateStr.split('-').map(Number);
+  const d = new Date(year, month - 1, day);
+  return d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+}
 
 export default function ReportDetailScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { getUserById, user } = useAuth();
-  const {
-    reports,
-    employees,
-    absenceReasons,
-    removeLateEntry,
-    removeAbsenceEntry,
-    finalizeReport,
-    reopenReport,
-  } = useData();
+  const { reports, employees, absenceReasons, removeLateEntry, removeAbsenceEntry, finalizeReport, reopenReport, deleteReport } = useData();
+  const { user, getUserById } = useAuth();
 
-  const [exporting, setExporting] = useState(false);
-  const report = useMemo(() => reports.find((item) => item.id === id), [id, reports]);
-  const author = report ? getUserById(report.createdBy) : user;
-  const authorSummary = getReportAuthorSummary(author);
+  const [pdfLoading, setPdfLoading] = useState(false);
 
-  const topPad = Platform.OS === "web" ? 67 : insets.top;
-  const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
+  const report = useMemo(() => reports.find((r) => r.id === id), [reports, id]);
+
+  const topPad = Platform.OS === 'web' ? 67 : insets.top;
+  const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
+
+  const getEmployeeName = (empId: string) => employees.find((e) => e.id === empId)?.fullName ?? 'Inconnu';
+  const getReasonLabel = (rId: string) => absenceReasons.find((r) => r.id === rId)?.label ?? 'Inconnu';
+
+  const author = useMemo(() => report ? getUserById(report.createdBy) : undefined, [report, getUserById]);
+  const authorName = author ? userFullName(author) : 'Agent';
+
+  const handleSharePDF = async () => {
+    if (!report || !user) return;
+    setPdfLoading(true);
+    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    const pdfAuthor = author ?? user;
+    const result = await generateAndSharePDF({ report, employees, absenceReasons, author: pdfAuthor });
+    setPdfLoading(false);
+    if (!result.success) Alert.alert('Erreur', result.error ?? 'Impossible de générer le PDF.');
+  };
+
+  const handleFinalize = () => {
+    if (!report) return;
+    Alert.alert('Finaliser', 'Confirmer la finalisation de ce rapport ?', [
+      { text: 'Annuler', style: 'cancel' },
+      { text: 'Finaliser', onPress: async () => { await finalizeReport(report.id); await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); } },
+    ]);
+  };
+
+  const handleReopen = () => {
+    if (!report || user?.role !== 'ADMIN') return;
+    Alert.alert('Réouvrir', 'Remettre ce rapport en brouillon ?', [
+      { text: 'Annuler', style: 'cancel' },
+      { text: 'Réouvrir', onPress: async () => { await reopenReport(report.id); await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); } },
+    ]);
+  };
+
+  const handleDelete = () => {
+    if (!report || user?.role !== 'ADMIN') return;
+    Alert.alert('Supprimer', 'Supprimer ce rapport définitivement ?', [
+      { text: 'Annuler', style: 'cancel' },
+      {
+        text: 'Supprimer', style: 'destructive',
+        onPress: async () => { await deleteReport(report.id); router.back(); },
+      },
+    ]);
+  };
+
+  const handleDeleteLate = (entryId: string) => {
+    if (!report || report.status === 'FINALIZED') return;
+    Alert.alert('Supprimer', 'Retirer ce retardataire ?', [
+      { text: 'Annuler', style: 'cancel' },
+      { text: 'Supprimer', style: 'destructive', onPress: () => removeLateEntry(report.id, entryId) },
+    ]);
+  };
+
+  const handleDeleteAbsent = (entryId: string) => {
+    if (!report || report.status === 'FINALIZED') return;
+    Alert.alert('Supprimer', 'Retirer cet absent ?', [
+      { text: 'Annuler', style: 'cancel' },
+      { text: 'Supprimer', style: 'destructive', onPress: () => removeAbsenceEntry(report.id, entryId) },
+    ]);
+  };
 
   if (!report) {
     return (
       <View style={[styles.centered, { backgroundColor: colors.background }]}>
-        <Feather name="alert-circle" size={52} color={colors.border} />
-        <Text style={[styles.emptyTitle, { color: colors.text, fontFamily: "Inter_700Bold" }]}>
-          Rapport introuvable
-        </Text>
+        <Feather name="alert-circle" size={48} color={colors.border} />
+        <Text style={[styles.notFound, { color: colors.text, fontFamily: 'Inter_600SemiBold' }]}>Rapport introuvable</Text>
         <TouchableOpacity onPress={() => router.back()}>
-          <Text style={[styles.backText, { color: colors.primary, fontFamily: "Inter_600SemiBold" }]}>
-            Retour
-          </Text>
+          <Text style={[{ color: colors.primary, fontFamily: 'Inter_500Medium', fontSize: 16 }]}>Retour</Text>
         </TouchableOpacity>
       </View>
     );
   }
 
-  const isFinalized = report.finalized ?? report.status === "FINALIZED";
-
-  const handleExport = async () => {
-    setExporting(true);
-    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    try {
-      const result = await exportReportPdfToDownloads({
-        report,
-        employees,
-        absenceReasons,
-        authorName: authorSummary.authorName,
-        authorJobTitle: authorSummary.authorJobTitle,
-      });
-      Alert.alert(
-        "PDF enregistre",
-        `${result.fileName} a ete enregistre dans Telechargements.`,
-      );
-    } catch (error: any) {
-      Alert.alert("Export impossible", error?.message || "Le PDF n'a pas pu etre cree.");
-    } finally {
-      setExporting(false);
-    }
-  };
+  const isFinalized = report.status === 'FINALIZED';
+  const totalLateMin = report.lateEntries.reduce((s, e) => s + e.minutesLate, 0);
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
-      <View style={[styles.header, { paddingTop: topPad + 10 }]}>
-        <TouchableOpacity onPress={() => router.back()} hitSlop={8} style={styles.backButton}>
-          <Feather name="arrow-left" size={22} color={colors.text} />
-        </TouchableOpacity>
-        <View style={styles.headerTextWrap}>
-          <Text style={[styles.title, { color: colors.text, fontFamily: "Inter_700Bold" }]}>
-            {formatLongFrenchDate(report.date)}
-          </Text>
-          <Text style={[styles.subtitle, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
-            {authorSummary.authorName} · {authorSummary.authorJobTitle}
-          </Text>
+      <View style={[styles.header, { backgroundColor: colors.primary, paddingTop: topPad + 8 }]}>
+        <View style={styles.headerRow}>
+          <TouchableOpacity style={styles.backBtn} onPress={() => router.back()} hitSlop={8}>
+            <Feather name="arrow-left" size={20} color="#fff" />
+          </TouchableOpacity>
+          <View style={styles.headerCenter}>
+            <Text style={[styles.headerDate, { color: '#fff', fontFamily: 'Inter_700Bold' }]} numberOfLines={2}>
+              {formatDate(report.date)}
+            </Text>
+            <View style={styles.headerBadgeRow}>
+              <View style={[styles.headerBadge, isFinalized
+                ? { backgroundColor: colors.success + '30', borderColor: colors.success + '60' }
+                : { backgroundColor: 'rgba(255,255,255,0.15)', borderColor: 'rgba(255,255,255,0.3)' }
+              ]}>
+                <Feather name={isFinalized ? 'check-circle' : 'edit-2'} size={10} color={isFinalized ? colors.success : '#fff'} />
+                <Text style={[styles.headerBadgeText, { color: isFinalized ? colors.success : '#fff', fontFamily: 'Inter_600SemiBold' }]}>
+                  {isFinalized ? 'Finalisé' : 'Brouillon'}
+                </Text>
+              </View>
+            </View>
+          </View>
+          <TouchableOpacity
+            style={[styles.pdfBtn, { backgroundColor: 'rgba(255,255,255,0.15)', opacity: pdfLoading ? 0.6 : 1 }]}
+            onPress={handleSharePDF} disabled={pdfLoading} activeOpacity={0.8}
+          >
+            {pdfLoading ? <ActivityIndicator size="small" color="#fff" /> : <Feather name="share-2" size={18} color="#fff" />}
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity
-          style={[styles.exportButton, { backgroundColor: `${colors.secondary}10`, borderColor: `${colors.secondary}22` }]}
-          onPress={handleExport}
-          disabled={exporting}
-        >
-          {exporting ? <ActivityIndicator size="small" color={colors.secondary} /> : <Feather name="download" size={16} color={colors.secondary} />}
-        </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 22 }]} showsVerticalScrollIndicator={false}>
-        <View style={[styles.statusCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          <View style={[styles.badge, { backgroundColor: isFinalized ? `${colors.success}16` : `${colors.warning}22`, borderColor: isFinalized ? `${colors.success}32` : `${colors.warning}36` }]}>
-            <Feather name={isFinalized ? "check-circle" : "edit-2"} size={13} color={isFinalized ? colors.success : colors.warning} />
-            <Text style={[styles.badgeText, { color: isFinalized ? colors.success : colors.warning, fontFamily: "Inter_600SemiBold" }]}>
-              {isFinalized ? "Finalise" : "Brouillon"}
-            </Text>
-          </View>
-          <Text style={[styles.meta, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
-            Cree le {new Date(report.createdAt).toLocaleDateString("fr-FR")} · Modifie le {new Date(report.updatedAt).toLocaleDateString("fr-FR")}
-          </Text>
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 96 }]}>
+        <View style={[styles.metaCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+          <MetaRow icon="user" label="Rédigé par" value={authorName} colors={colors} />
+          {author?.jobTitle ? <MetaRow icon="briefcase" label="Fonction" value={author.jobTitle} colors={colors} /> : null}
+          <MetaRow icon="clock" label="Modifié le" value={new Date(report.updatedAt).toLocaleString('fr-FR')} colors={colors} />
         </View>
 
-        <Section title="Retardataires" icon="clock" color={colors.late}>
+        <SectionCard title="Retardataires" count={report.lateEntries.length} color={colors.late} icon="clock" colors={colors}>
           {report.lateEntries.length === 0 ? (
-            <Text style={[styles.emptyLine, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>Aucun retard enregistre.</Text>
-          ) : (
-            report.lateEntries.map((entry) => (
-              <Row
-                key={entry.id}
-                title={getEmployeeLabel(entry.employeeId, employees)}
-                subtitle={`Arrivee : ${entry.arrivalTime} · ${entry.minutesLate} min`}
-                destructive={!isFinalized ? () => removeLateEntry(report.id, entry.id) : undefined}
-              />
-            ))
+            <EmptySection text="Aucun retardataire" colors={colors} />
+          ) : report.lateEntries.map((entry) => (
+            <EntryRow key={entry.id}
+              primary={getEmployeeName(entry.employeeId)}
+              secondary={`Arrivée : ${entry.arrivalTime}${entry.minutesLate > 0 ? `  •  ${entry.minutesLate} min de retard` : ''}`}
+              color={colors.late} colors={colors}
+              onDelete={isFinalized ? undefined : () => handleDeleteLate(entry.id)}
+            />
+          ))}
+          {totalLateMin > 0 && (
+            <Text style={[styles.totalLate, { color: colors.late, fontFamily: 'Inter_500Medium' }]}>
+              Total retard : {totalLateMin} min
+            </Text>
           )}
-        </Section>
+        </SectionCard>
 
-        <Section title="Absents" icon="user-x" color={colors.absent}>
+        <SectionCard title="Absents" count={report.absenceEntries.length} color={colors.absent} icon="user-x" colors={colors}>
           {report.absenceEntries.length === 0 ? (
-            <Text style={[styles.emptyLine, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>Aucune absence enregistree.</Text>
-          ) : (
-            report.absenceEntries.map((entry) => (
-              <Row
-                key={entry.id}
-                title={getEmployeeLabel(entry.employeeId, employees)}
-                subtitle={getReasonLabel(entry.reasonId, absenceReasons)}
-                note={entry.comment}
-                destructive={!isFinalized ? () => removeAbsenceEntry(report.id, entry.id) : undefined}
-              />
-            ))
-          )}
-        </Section>
+            <EmptySection text="Aucun absent" colors={colors} />
+          ) : report.absenceEntries.map((entry) => (
+            <EntryRow key={entry.id}
+              primary={getEmployeeName(entry.employeeId)}
+              secondary={getReasonLabel(entry.reasonId)}
+              note={entry.comment}
+              color={colors.absent} colors={colors}
+              onDelete={isFinalized ? undefined : () => handleDeleteAbsent(entry.id)}
+            />
+          ))}
+        </SectionCard>
 
         <View style={[styles.visitorsCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          <Text style={[styles.visitorsValue, { color: colors.primary, fontFamily: "Inter_700Bold" }]}>
+          <View style={styles.visitorsHeader}>
+            <Feather name="users" size={16} color={colors.primary} />
+            <Text style={[styles.visitorsLabel, { color: colors.text, fontFamily: 'Inter_600SemiBold' }]}>Visiteurs</Text>
+          </View>
+          <Text style={[styles.visitorsCount, { color: colors.primary, fontFamily: 'Inter_700Bold' }]}>
             {report.visitorCount}
-          </Text>
-          <Text style={[styles.visitorsLabel, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>
-            visiteur{report.visitorCount > 1 ? "s" : ""} enregistre{report.visitorCount > 1 ? "s" : ""}
           </Text>
         </View>
 
         {!isFinalized ? (
-          <TouchableOpacity style={[styles.actionButton, { backgroundColor: colors.success }]} onPress={() => finalizeReport(report.id)}>
-            <Feather name="check-circle" size={18} color="#FFFFFF" />
-            <Text style={[styles.actionText, { color: "#FFFFFF", fontFamily: "Inter_600SemiBold" }]}>Finaliser</Text>
+          <TouchableOpacity style={[styles.actionBtn, { backgroundColor: colors.success }]} onPress={handleFinalize} activeOpacity={0.85}>
+            <Feather name="check-circle" size={18} color="#fff" />
+            <Text style={[styles.actionBtnText, { color: '#fff', fontFamily: 'Inter_600SemiBold' }]}>Finaliser le rapport</Text>
           </TouchableOpacity>
-        ) : user?.role === "ADMIN" ? (
-          <TouchableOpacity style={[styles.actionButton, { backgroundColor: colors.secondary }]} onPress={() => reopenReport(report.id)}>
-            <Feather name="rotate-ccw" size={18} color="#FFFFFF" />
-            <Text style={[styles.actionText, { color: "#FFFFFF", fontFamily: "Inter_600SemiBold" }]}>Reouvrir le rapport</Text>
+        ) : user?.role === 'ADMIN' ? (
+          <TouchableOpacity style={[styles.actionBtn, { backgroundColor: colors.warning }]} onPress={handleReopen} activeOpacity={0.85}>
+            <Feather name="unlock" size={18} color="#fff" />
+            <Text style={[styles.actionBtnText, { color: '#fff', fontFamily: 'Inter_600SemiBold' }]}>Réouvrir le rapport</Text>
           </TouchableOpacity>
         ) : null}
+
+        {user?.role === 'ADMIN' && (
+          <TouchableOpacity style={[styles.deleteBtn, { borderColor: colors.destructive }]} onPress={handleDelete} activeOpacity={0.8}>
+            <Feather name="trash-2" size={16} color={colors.destructive} />
+            <Text style={[styles.deleteBtnText, { color: colors.destructive, fontFamily: 'Inter_500Medium' }]}>Supprimer ce rapport</Text>
+          </TouchableOpacity>
+        )}
       </ScrollView>
     </View>
   );
 }
 
-function Section({
-  title,
-  icon,
-  color,
-  children,
-}: {
-  title: string;
-  icon: keyof typeof Feather.glyphMap;
-  color: string;
-  children: React.ReactNode;
-}) {
-  const colors = useColors();
+function MetaRow({ icon, label, value, colors }: { icon: string; label: string; value: string; colors: any }) {
   return (
-    <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
-      <View style={styles.sectionHeader}>
-        <View style={[styles.sectionIcon, { backgroundColor: `${color}14` }]}>
-          <Feather name={icon} size={16} color={color} />
-        </View>
-        <Text style={[styles.sectionTitle, { color: colors.text, fontFamily: "Inter_600SemiBold" }]}>
-          {title}
-        </Text>
-      </View>
-      {children}
+    <View style={mStyles.row}>
+      <Feather name={icon as any} size={14} color={colors.mutedForeground} />
+      <Text style={[mStyles.label, { color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }]}>{label} :</Text>
+      <Text style={[mStyles.value, { color: colors.text, fontFamily: 'Inter_500Medium' }]}>{value}</Text>
     </View>
+  );
+}
+const mStyles = StyleSheet.create({
+  row: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 },
+  label: { fontSize: 13 },
+  value: { fontSize: 13, flex: 1 },
+});
+
+function SectionCard({ title, count, color, icon, children, colors }: { title: string; count: number; color: string; icon: string; children: React.ReactNode; colors: any }) {
+  return (
+    <View style={[scStyles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+      <View style={scStyles.header}>
+        <View style={[scStyles.iconBox, { backgroundColor: color + '15' }]}>
+          <Feather name={icon as any} size={14} color={color} />
+        </View>
+        <Text style={[scStyles.title, { color: colors.text, fontFamily: 'Inter_600SemiBold' }]}>{title}</Text>
+        <View style={[scStyles.badge, { backgroundColor: color + '20' }]}>
+          <Text style={[scStyles.badgeText, { color, fontFamily: 'Inter_700Bold' }]}>{count}</Text>
+        </View>
+      </View>
+      <View style={scStyles.body}>{children}</View>
+    </View>
+  );
+}
+const scStyles = StyleSheet.create({
+  card: { borderRadius: 12, borderWidth: 1, overflow: 'hidden' },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 14, paddingBottom: 0 },
+  iconBox: { width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  title: { flex: 1, fontSize: 15 },
+  badge: { width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  badgeText: { fontSize: 12 },
+  body: { padding: 12, paddingTop: 8 },
+});
+
+function EmptySection({ text, colors }: { text: string; colors: any }) {
+  return (
+    <Text style={[{ fontSize: 13, paddingVertical: 8, textAlign: 'center', color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }]}>
+      {text}
+    </Text>
   );
 }
 
-function Row({
-  title,
-  subtitle,
-  note,
-  destructive,
-}: {
-  title: string;
-  subtitle: string;
-  note?: string;
-  destructive?: () => void;
-}) {
-  const colors = useColors();
+function EntryRow({ primary, secondary, note, color, colors, onDelete }: { primary: string; secondary: string; note?: string; color: string; colors: any; onDelete?: () => void }) {
   return (
-    <View style={[styles.row, { borderBottomColor: colors.border }]}>
-      <View style={styles.rowText}>
-        <Text style={[styles.rowTitle, { color: colors.text, fontFamily: "Inter_500Medium" }]}>{title}</Text>
-        <Text style={[styles.rowSubtitle, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>{subtitle}</Text>
-        {note ? <Text style={[styles.rowNote, { color: colors.mutedForeground, fontFamily: "Inter_400Regular" }]}>{note}</Text> : null}
+    <View style={[erStyles.row, { borderBottomColor: colors.border }]}>
+      <View style={[erStyles.dot, { backgroundColor: color }]} />
+      <View style={erStyles.text}>
+        <Text style={[erStyles.primary, { color: colors.text, fontFamily: 'Inter_500Medium' }]}>{primary}</Text>
+        <Text style={[erStyles.secondary, { color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }]}>{secondary}</Text>
+        {note && <Text style={[erStyles.note, { color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }]}>{note}</Text>}
       </View>
-      {destructive ? (
-        <TouchableOpacity onPress={destructive} hitSlop={8}>
-          <Feather name="trash-2" size={16} color={colors.destructive} />
+      {onDelete && (
+        <TouchableOpacity onPress={onDelete} hitSlop={8}>
+          <Feather name="x" size={16} color={colors.mutedForeground} />
         </TouchableOpacity>
-      ) : null}
+      )}
     </View>
   );
 }
+const erStyles = StyleSheet.create({
+  row: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, gap: 8 },
+  dot: { width: 6, height: 6, borderRadius: 3, marginTop: 6 },
+  text: { flex: 1 },
+  primary: { fontSize: 14 },
+  secondary: { fontSize: 12, marginTop: 1 },
+  note: { fontSize: 12, fontStyle: 'italic', marginTop: 1 },
+});
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  centered: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 12,
-    padding: 24,
-  },
-  emptyTitle: { fontSize: 20 },
-  backText: { fontSize: 15 },
-  header: {
-    paddingHorizontal: 16,
-    paddingBottom: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-  },
-  backButton: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
-  headerTextWrap: { flex: 1, gap: 4 },
-  title: { fontSize: 22, textTransform: "capitalize" },
-  subtitle: { fontSize: 13 },
-  exportButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
-    borderWidth: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
+  notFound: { fontSize: 18 },
+  header: { paddingHorizontal: 20, paddingBottom: 16 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  backBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.15)', alignItems: 'center', justifyContent: 'center' },
+  headerCenter: { flex: 1 },
+  headerDate: { fontSize: 15, textTransform: 'capitalize' },
+  headerBadgeRow: { marginTop: 4 },
+  headerBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 20, borderWidth: 1 },
+  headerBadgeText: { fontSize: 11 },
+  pdfBtn: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   content: { padding: 16, gap: 12 },
-  statusCard: {
-    borderRadius: 22,
-    borderWidth: 1,
-    padding: 16,
-    gap: 10,
-  },
-  badge: {
-    alignSelf: "flex-start",
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  badgeText: { fontSize: 12 },
-  meta: { fontSize: 12 },
-  section: {
-    borderRadius: 22,
-    borderWidth: 1,
-    padding: 16,
-    gap: 12,
-  },
-  sectionHeader: { flexDirection: "row", alignItems: "center", gap: 12 },
-  sectionIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 14,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  sectionTitle: { fontSize: 16 },
-  emptyLine: { fontSize: 13 },
-  row: {
-    flexDirection: "row",
-    gap: 12,
-    alignItems: "flex-start",
-    paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  rowText: { flex: 1, gap: 2 },
-  rowTitle: { fontSize: 14 },
-  rowSubtitle: { fontSize: 12, lineHeight: 17 },
-  rowNote: { fontSize: 12, lineHeight: 16 },
-  visitorsCard: {
-    borderRadius: 22,
-    borderWidth: 1,
-    padding: 20,
-    alignItems: "center",
-    gap: 6,
-  },
-  visitorsValue: { fontSize: 36 },
-  visitorsLabel: { fontSize: 13, textAlign: "center" },
-  actionButton: {
-    minHeight: 52,
-    borderRadius: 18,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
-  },
-  actionText: { fontSize: 15 },
+  metaCard: { borderRadius: 12, borderWidth: 1, padding: 14 },
+  visitorsCard: { borderRadius: 12, borderWidth: 1, padding: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  visitorsHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  visitorsLabel: { fontSize: 15 },
+  visitorsCount: { fontSize: 32 },
+  totalLate: { fontSize: 12, marginTop: 6, textAlign: 'right' },
+  actionBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, borderRadius: 14, paddingVertical: 16 },
+  actionBtnText: { fontSize: 16 },
+  deleteBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderWidth: 1.5, borderRadius: 12, paddingVertical: 12 },
+  deleteBtnText: { fontSize: 14 },
 });

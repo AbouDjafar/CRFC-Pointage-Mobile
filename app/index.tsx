@@ -1,18 +1,12 @@
 import { Redirect } from "expo-router";
-import { ActivityIndicator, View } from "react-native";
+import { AppLoader } from "@/components/AppLoader";
 import { useAuth } from "@/contexts/AuthContext";
-import { useColors } from "@/hooks/useColors";
 
 export default function Index() {
   const { user, loading } = useAuth();
-  const colors = useColors();
 
   if (loading) {
-    return (
-      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: colors.background }}>
-        <ActivityIndicator color={colors.primary} size="large" />
-      </View>
-    );
+    return <AppLoader message="Chargement de votre session..." />;
   }
 
   if (!user) {

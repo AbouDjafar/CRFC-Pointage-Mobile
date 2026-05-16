@@ -1,674 +1,299 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { AbsenceEntry, AbsenceReason, DailyReport, Employee, LateEntry, RecurringAbsence } from '@/types';
+import { useAuth } from '@/contexts/AuthContext';
 
-import {
-  DEFAULT_ABSENCE_REASON_LABEL,
-  SEED_ABSENCE_REASONS,
-  SEED_EMPLOYEES,
-  SEED_RECURRING_ABSENCES,
-} from "@/constants/seed";
-import { useAuth } from "@/contexts/AuthContext";
-import {
-  AbsenceEntry,
-  AbsenceReason,
-  DailyReport,
-  Employee,
-  LateEntry,
-  RecurringAbsence,
-} from "@/types";
-import { minutesLateFromArrival, todayKey } from "@/utils/date";
-import {
-  buildReportIntroduction,
-  getDefaultAbsenceReasonId,
-  normalizeReport,
-} from "@/utils/report";
-import { ensureStorageVersion, STORAGE_KEYS } from "@/utils/storage";
+const LATE_REF_MINUTES = 8 * 60 + 15; // 08h15
+
+function calcMinutesLate(arrivalTime: string): number {
+  const [hh, mm] = arrivalTime.split(':').map(Number);
+  if (isNaN(hh) || isNaN(mm)) return 0;
+  return Math.max(0, hh * 60 + mm - LATE_REF_MINUTES);
+}
+
+function generateIntroText(date: string): string {
+  const [y, m, d] = date.split('-').map(Number);
+  const dateObj = new Date(y, m - 1, d);
+  const full = dateObj.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  return `Monsieur le Coordonnateur National,\n\nJ'ai l'honneur de vous rendre compte de la situation journalière du personnel ce ${full}.\n\nEn effet, le pointage du personnel a permis de relever les faits ci-après.`;
+}
 
 function genId() {
-  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return Date.now().toString(36) + Math.random().toString(36).substr(2, 9);
 }
 
-function normalizeEmployee(employee: Employee): Employee {
-  return {
-    ...employee,
-    fullName: employee.fullName.trim(),
-    firstName: employee.firstName.trim(),
-    lastName: employee.lastName.trim(),
-    isActive: employee.isActive ?? true,
-    needsReview: employee.needsReview ?? false,
-  };
-}
+// ─── Seed employees from CSV ─────────────────────────────────────────────────
+type EmpSeed = { fn: string; ln: string; review?: boolean };
+const SEED_DEFS: [string, EmpSeed][] = [
+  ['emp-001', { fn: 'Simon François', ln: 'YONGA BAKALAG' }],
+  ['emp-002', { fn: 'Jean Marie', ln: 'AWOUMOU ETOGA' }],
+  ['emp-003', { fn: 'Martin Christian', ln: 'MANDIO BAMBOCK' }],
+  ['emp-004', { fn: 'Philippe Louis', ln: 'BITJOKA' }],
+  ['emp-005', { fn: 'Patrick Michel Ange', ln: 'NEKE MPONG' }],
+  ['emp-006', { fn: 'Débora', ln: 'NGO TONYE' }],
+  ['emp-007', { fn: 'Olive', ln: 'NAA MENFOUNG' }],
+  ['emp-008', { fn: 'Joseph', ln: 'OMGBA AWA' }],
+  ['emp-009', { fn: 'Suzanne Ida', ln: 'MBES' }],
+  ['emp-010', { fn: 'Yvonne', ln: 'MAGNITOUO' }],
+  ['emp-011', { fn: 'Jacques Duclos', ln: 'DINGONG A BOULL' }],
+  ['emp-012', { fn: 'Stéphanie épouse BITJOKA', ln: 'WOLIBWON A BETSEN', review: true }],
+  ['emp-013', { fn: 'André Cédric', ln: 'YASSI' }],
+  ['emp-014', { fn: 'David Yvan', ln: 'NGUESSI DIFFO' }],
+  ['emp-015', { fn: 'Chantal', ln: 'NGONDI' }],
+  ['emp-016', { fn: 'Albert', ln: 'GWETH MBOCK' }],
+  ['emp-017', { fn: 'Boris', ln: 'NGUEFACK ATEUFACK' }],
+  ['emp-018', { fn: 'Abel', ln: 'KOBEWO' }],
+  ['emp-019', { fn: 'Valery', ln: 'ONONO' }],
+  ['emp-020', { fn: 'Yves Mathieu', ln: 'TONYE MVOGO' }],
+  ['emp-021', { fn: 'Michelle Laure', ln: 'BEKONO' }],
+  ['emp-022', { fn: 'Majolie', ln: 'KAPSOU' }],
+  ['emp-023', { fn: 'Leslie', ln: 'DOKEM' }],
+  ['emp-024', { fn: 'Ismael', ln: 'NDJIDDA', review: true }],
+  ['emp-025', { fn: 'Yves Bertrand', ln: 'MESSI AKINI' }],
+  ['emp-026', { fn: 'Véronique', ln: 'DILU SUMBU' }],
+  ['emp-027', { fn: 'Mireille', ln: 'PEHM MAMA' }],
+  ['emp-028', { fn: 'Karl', ln: 'MBALLA ONGOLO' }],
+  ['emp-029', { fn: 'Régine épouse EBODE', ln: 'NOUBISSIE', review: true }],
+  ['emp-030', { fn: 'Clarisse', ln: 'OLANG AMOUGUI' }],
+  ['emp-031', { fn: 'Régine', ln: 'BALLA NNANGA' }],
+  ['emp-032', { fn: 'Jean Charles', ln: 'ABEGA' }],
+  ['emp-033', { fn: '', ln: 'IKENG BINDO', review: true }],
+  ['emp-034', { fn: 'François', ln: 'BAMBOCK' }],
+  ['emp-035', { fn: 'Simon', ln: 'NKOK' }],
+  ['emp-036', { fn: 'David', ln: 'ANDEGUE' }],
+  ['emp-037', { fn: 'Florent', ln: 'EZEMZE' }],
+  ['emp-038', { fn: 'Yanick Durant', ln: 'ESSIMI' }],
+  ['emp-039', { fn: 'Karl', ln: 'TCHOUFO TAKAM' }],
+  ['emp-040', { fn: '', ln: 'ABDOULRAMANE ABOU DJAFAR', review: true }],
+  ['emp-041', { fn: 'Hypolite Myriam', ln: 'FONKEU' }],
+];
 
-function normalizeReason(reason: AbsenceReason): AbsenceReason {
-  return {
-    ...reason,
-    label: reason.label.trim(),
-  };
-}
+const NOW = '2024-01-01T00:00:00.000Z';
+const SEED_EMPLOYEES: Employee[] = SEED_DEFS.map(([id, s]) => ({
+  id,
+  fullName: s.fn ? `${s.ln} ${s.fn}` : s.ln,
+  firstName: s.fn,
+  lastName: s.ln,
+  isActive: true,
+  needsReview: s.review ?? false,
+  importSource: 'CSV',
+  importedAt: '2024-01-01',
+  createdAt: NOW,
+}));
 
-function normalizeRecurringAbsence(entry: RecurringAbsence): RecurringAbsence {
-  return {
-    ...entry,
-    comment: entry.comment?.trim() || undefined,
-  };
-}
-
-function normalizeLateEntry(entry: LateEntry): LateEntry {
-  return {
-    ...entry,
-    minutesLate:
-      typeof entry.minutesLate === "number"
-        ? entry.minutesLate
-        : minutesLateFromArrival(entry.arrivalTime),
-    note: entry.note?.trim() || undefined,
-  };
-}
-
-function normalizeAbsenceEntry(entry: AbsenceEntry): AbsenceEntry {
-  return {
-    ...entry,
-    comment: entry.comment?.trim() || undefined,
-  };
-}
-
-function normalizeStoredReport(report: DailyReport): DailyReport {
-  return {
-    ...report,
-    introText: report.introText || buildReportIntroduction(report.date),
-    status: report.status || ("DRAFT" as const),
-    lateEntries: report.lateEntries.map(normalizeLateEntry),
-    absenceEntries: report.absenceEntries.map(normalizeAbsenceEntry),
-  };
-}
+const SEED_REASONS: AbsenceReason[] = [
+  { id: 'r1', label: 'Absence injustifiée' },
+  { id: 'r2', label: 'Maladie' },
+  { id: 'r3', label: 'Congé' },
+  { id: 'r4', label: 'Mission' },
+  { id: 'r5', label: 'Permission' },
+  { id: 'r6', label: 'Formation' },
+  { id: 'r7', label: 'Déplacement' },
+  { id: 'r8', label: 'Autre' },
+];
 
 interface DataContextType {
-  ready: boolean;
   employees: Employee[];
   absenceReasons: AbsenceReason[];
+  reports: DailyReport[];
+  allReports: DailyReport[];
   recurringAbsences: RecurringAbsence[];
-  reports: (DailyReport & { finalized: boolean })[];
-  allReports: (DailyReport & { finalized: boolean })[];
-  addEmployee: (values: { firstName: string; lastName: string }) => Promise<void>;
-  updateEmployee: (id: string, values: Partial<Employee>) => Promise<void>;
+  addEmployee: (fullName: string, firstName: string, lastName: string) => Promise<void>;
+  updateEmployee: (id: string, updates: Partial<Employee>) => Promise<void>;
   toggleEmployeeActive: (id: string) => Promise<void>;
-  createRecurringAbsence: (
-    values: Omit<RecurringAbsence, "id">,
-  ) => Promise<{ success: boolean; error?: string }>;
-  updateRecurringAbsence: (
-    id: string,
-    values: Omit<RecurringAbsence, "id">,
-  ) => Promise<{ success: boolean; error?: string }>;
-  deleteRecurringAbsence: (id: string) => Promise<void>;
-  getReportByDate: (date: string) => (DailyReport & { finalized: boolean }) | undefined;
-  getReportById: (id: string) => (DailyReport & { finalized: boolean }) | undefined;
-  createOrUpdateReport: (
-    date: string,
-    updates: Partial<DailyReport>,
-  ) => Promise<DailyReport & { finalized: boolean }>;
-  addLateEntry: (
-    reportId: string,
-    entry: Omit<LateEntry, "id" | "minutesLate">,
-  ) => Promise<{ success: boolean; error?: string }>;
+  getReportByDate: (date: string) => DailyReport | undefined;
+  createOrUpdateReport: (date: string, updates?: Partial<DailyReport>) => Promise<DailyReport>;
+  addLateEntry: (reportId: string, entry: { employeeId: string; arrivalTime: string; note?: string }) => Promise<void>;
   removeLateEntry: (reportId: string, entryId: string) => Promise<void>;
-  addAbsenceEntry: (
-    reportId: string,
-    entry: Omit<AbsenceEntry, "id">,
-  ) => Promise<{ success: boolean; error?: string }>;
+  addAbsenceEntry: (reportId: string, entry: Omit<AbsenceEntry, 'id'>) => Promise<void>;
   removeAbsenceEntry: (reportId: string, entryId: string) => Promise<void>;
   setVisitorCount: (reportId: string, count: number) => Promise<void>;
   finalizeReport: (reportId: string) => Promise<void>;
   reopenReport: (reportId: string) => Promise<void>;
   deleteReport: (reportId: string) => Promise<void>;
+  setRecurringAbsence: (employeeId: string, reasonId: string, comment?: string) => Promise<void>;
+  removeRecurringAbsence: (employeeId: string) => Promise<void>;
+  getRecurringAbsence: (employeeId: string) => RecurringAbsence | undefined;
 }
 
 const DataContext = createContext<DataContextType>({} as DataContextType);
 
 export function DataProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
-  const [ready, setReady] = useState(false);
   const [employees, setEmployees] = useState<Employee[]>([]);
-  const [absenceReasons, setAbsenceReasons] = useState<AbsenceReason[]>([]);
-  const [recurringAbsences, setRecurringAbsences] = useState<RecurringAbsence[]>([]);
+  const [absenceReasons] = useState<AbsenceReason[]>(SEED_REASONS);
   const [rawReports, setRawReports] = useState<DailyReport[]>([]);
+  const [recurringAbsences, setRecurringAbsences] = useState<RecurringAbsence[]>([]);
 
   useEffect(() => {
-    const initialize = async () => {
-      await ensureStorageVersion();
-
-      const [storedEmployees, storedReasons, storedRecurring, storedReports] =
-        await Promise.all([
-          AsyncStorage.getItem(STORAGE_KEYS.employees),
-          AsyncStorage.getItem(STORAGE_KEYS.absenceReasons),
-          AsyncStorage.getItem(STORAGE_KEYS.recurringAbsences),
-          AsyncStorage.getItem(STORAGE_KEYS.reports),
-        ]);
-
-      const nextEmployees = storedEmployees
-        ? (JSON.parse(storedEmployees) as Employee[]).map(normalizeEmployee)
-        : SEED_EMPLOYEES.map(normalizeEmployee);
-      const nextReasons = storedReasons
-        ? (JSON.parse(storedReasons) as AbsenceReason[]).map(normalizeReason)
-        : SEED_ABSENCE_REASONS.map(normalizeReason);
-      const nextRecurring = storedRecurring
-        ? (JSON.parse(storedRecurring) as RecurringAbsence[]).map(
-            normalizeRecurringAbsence,
-          )
-        : SEED_RECURRING_ABSENCES.map(normalizeRecurringAbsence);
-      const nextReports = storedReports
-        ? (JSON.parse(storedReports) as DailyReport[]).map(normalizeStoredReport)
-        : [];
-
-      setEmployees(nextEmployees);
-      setAbsenceReasons(nextReasons);
-      setRecurringAbsences(nextRecurring);
-      setRawReports(nextReports);
-
-      await Promise.all([
-        AsyncStorage.setItem(STORAGE_KEYS.employees, JSON.stringify(nextEmployees)),
-        AsyncStorage.setItem(
-          STORAGE_KEYS.absenceReasons,
-          JSON.stringify(nextReasons),
-        ),
-        AsyncStorage.setItem(
-          STORAGE_KEYS.recurringAbsences,
-          JSON.stringify(nextRecurring),
-        ),
-        AsyncStorage.setItem(STORAGE_KEYS.reports, JSON.stringify(nextReports)),
+    const init = async () => {
+      const [rawEmps, rawReps, rawRecurring] = await Promise.all([
+        AsyncStorage.getItem('CRFC_EMPLOYEES_V2'),
+        AsyncStorage.getItem('CRFC_REPORTS_V2'),
+        AsyncStorage.getItem('CRFC_RECURRING_V2'),
       ]);
-
-      setReady(true);
+      setEmployees(rawEmps ? JSON.parse(rawEmps) : SEED_EMPLOYEES);
+      setRawReports(rawReps ? JSON.parse(rawReps) : []);
+      setRecurringAbsences(rawRecurring ? JSON.parse(rawRecurring) : []);
+      if (!rawEmps) await AsyncStorage.setItem('CRFC_EMPLOYEES_V2', JSON.stringify(SEED_EMPLOYEES));
     };
-
-    void initialize();
+    init();
   }, []);
+
+  const reports = useMemo(() => {
+    if (!user) return [];
+    if (user.role === 'ADMIN') return rawReports;
+    return rawReports.filter((r) => r.createdBy === user.id);
+  }, [rawReports, user]);
+
+  const allReports = rawReports;
 
   const saveEmployees = useCallback(async (data: Employee[]) => {
-    const normalized = data.map(normalizeEmployee);
-    setEmployees(normalized);
-    await AsyncStorage.setItem(STORAGE_KEYS.employees, JSON.stringify(normalized));
-  }, []);
-
-  const saveRecurringAbsences = useCallback(async (data: RecurringAbsence[]) => {
-    const normalized = data.map(normalizeRecurringAbsence);
-    setRecurringAbsences(normalized);
-    await AsyncStorage.setItem(
-      STORAGE_KEYS.recurringAbsences,
-      JSON.stringify(normalized),
-    );
+    setEmployees(data);
+    await AsyncStorage.setItem('CRFC_EMPLOYEES_V2', JSON.stringify(data));
   }, []);
 
   const saveReports = useCallback(async (data: DailyReport[]) => {
-    const normalized = data.map(normalizeStoredReport);
-    setRawReports(normalized);
-    await AsyncStorage.setItem(STORAGE_KEYS.reports, JSON.stringify(normalized));
+    setRawReports(data);
+    await AsyncStorage.setItem('CRFC_REPORTS_V2', JSON.stringify(data));
   }, []);
 
-  const allReports = useMemo(
-    () => rawReports.map((report) => normalizeReport(report)),
-    [rawReports],
-  );
+  const saveRecurring = useCallback(async (data: RecurringAbsence[]) => {
+    setRecurringAbsences(data);
+    await AsyncStorage.setItem('CRFC_RECURRING_V2', JSON.stringify(data));
+  }, []);
 
-  const reports = useMemo(() => {
-    if (!user) {
-      return [];
-    }
+  const addEmployee = useCallback(async (fullName: string, firstName: string, lastName: string) => {
+    const e: Employee = {
+      id: genId(), fullName: fullName.trim(),
+      firstName: firstName.trim(), lastName: lastName.trim(),
+      isActive: true, needsReview: false,
+      importSource: 'manual', importedAt: new Date().toISOString().split('T')[0],
+      createdAt: new Date().toISOString(),
+    };
+    await saveEmployees([...employees, e]);
+  }, [employees, saveEmployees]);
 
-    const visible =
-      user.role === "ADMIN"
-        ? rawReports
-        : rawReports.filter((report) => report.createdBy === user.id);
+  const updateEmployee = useCallback(async (id: string, updates: Partial<Employee>) => {
+    await saveEmployees(employees.map((e) => e.id === id ? { ...e, ...updates } : e));
+  }, [employees, saveEmployees]);
 
-    return visible.map((report) => normalizeReport(report));
+  const toggleEmployeeActive = useCallback(async (id: string) => {
+    await saveEmployees(employees.map((e) => e.id === id ? { ...e, isActive: !e.isActive } : e));
+  }, [employees, saveEmployees]);
+
+  const getReportByDate = useCallback((date: string) => {
+    if (!user) return undefined;
+    return rawReports.find((r) => r.date === date &&
+      (user.role === 'ADMIN' || r.createdBy === user.id));
   }, [rawReports, user]);
 
-  const getReportByDate = useCallback(
-    (date: string) => reports.find((report) => report.date === date),
-    [reports],
+  const createOrUpdateReport = useCallback(async (date: string, updates: Partial<DailyReport> = {}): Promise<DailyReport> => {
+    const existing = rawReports.find((r) => r.date === date &&
+      (user?.role === 'ADMIN' || r.createdBy === user?.id));
+    if (existing) {
+      const updated = { ...existing, ...updates, updatedAt: new Date().toISOString() };
+      await saveReports(rawReports.map((r) => r.id === existing.id ? updated : r));
+      return updated;
+    }
+    const defaultAbsences: AbsenceEntry[] = recurringAbsences.map((ra) => ({
+      id: genId(), employeeId: ra.employeeId, reasonId: ra.reasonId, comment: ra.comment,
+    }));
+    const newReport: DailyReport = {
+      id: genId(),
+      date,
+      status: 'DRAFT',
+      lateEntries: [],
+      absenceEntries: defaultAbsences,
+      visitorCount: 0,
+      introText: generateIntroText(date),
+      createdBy: user?.id ?? '',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      ...updates,
+    };
+    await saveReports([...rawReports, newReport]);
+    return newReport;
+  }, [rawReports, recurringAbsences, user, saveReports]);
+
+  const addLateEntry = useCallback(async (reportId: string, entry: { employeeId: string; arrivalTime: string; note?: string }) => {
+    const minutesLate = calcMinutesLate(entry.arrivalTime);
+    await saveReports(rawReports.map((r) => r.id !== reportId ? r : {
+      ...r,
+      lateEntries: [...r.lateEntries, { id: genId(), ...entry, minutesLate }],
+      updatedAt: new Date().toISOString(),
+    }));
+  }, [rawReports, saveReports]);
+
+  const removeLateEntry = useCallback(async (reportId: string, entryId: string) => {
+    await saveReports(rawReports.map((r) => r.id !== reportId ? r : {
+      ...r, lateEntries: r.lateEntries.filter((e) => e.id !== entryId), updatedAt: new Date().toISOString(),
+    }));
+  }, [rawReports, saveReports]);
+
+  const addAbsenceEntry = useCallback(async (reportId: string, entry: Omit<AbsenceEntry, 'id'>) => {
+    await saveReports(rawReports.map((r) => r.id !== reportId ? r : {
+      ...r, absenceEntries: [...r.absenceEntries, { id: genId(), ...entry }], updatedAt: new Date().toISOString(),
+    }));
+  }, [rawReports, saveReports]);
+
+  const removeAbsenceEntry = useCallback(async (reportId: string, entryId: string) => {
+    await saveReports(rawReports.map((r) => r.id !== reportId ? r : {
+      ...r, absenceEntries: r.absenceEntries.filter((e) => e.id !== entryId), updatedAt: new Date().toISOString(),
+    }));
+  }, [rawReports, saveReports]);
+
+  const setVisitorCount = useCallback(async (reportId: string, count: number) => {
+    await saveReports(rawReports.map((r) => r.id !== reportId ? r : {
+      ...r, visitorCount: Math.max(0, count), updatedAt: new Date().toISOString(),
+    }));
+  }, [rawReports, saveReports]);
+
+  const finalizeReport = useCallback(async (reportId: string) => {
+    await saveReports(rawReports.map((r) => r.id !== reportId ? r : {
+      ...r, status: 'FINALIZED' as const, updatedAt: new Date().toISOString(),
+    }));
+  }, [rawReports, saveReports]);
+
+  const reopenReport = useCallback(async (reportId: string) => {
+    await saveReports(rawReports.map((r) => r.id !== reportId ? r : {
+      ...r, status: 'DRAFT' as const, updatedAt: new Date().toISOString(),
+    }));
+  }, [rawReports, saveReports]);
+
+  const deleteReport = useCallback(async (reportId: string) => {
+    await saveReports(rawReports.filter((r) => r.id !== reportId));
+  }, [rawReports, saveReports]);
+
+  const setRecurringAbsence = useCallback(async (employeeId: string, reasonId: string, comment?: string) => {
+    const existing = recurringAbsences.find((ra) => ra.employeeId === employeeId);
+    const updated = existing
+      ? recurringAbsences.map((ra) => ra.employeeId === employeeId ? { ...ra, reasonId, comment } : ra)
+      : [...recurringAbsences, { id: genId(), employeeId, reasonId, comment }];
+    await saveRecurring(updated);
+  }, [recurringAbsences, saveRecurring]);
+
+  const removeRecurringAbsence = useCallback(async (employeeId: string) => {
+    await saveRecurring(recurringAbsences.filter((ra) => ra.employeeId !== employeeId));
+  }, [recurringAbsences, saveRecurring]);
+
+  const getRecurringAbsence = useCallback((employeeId: string) => {
+    return recurringAbsences.find((ra) => ra.employeeId === employeeId);
+  }, [recurringAbsences]);
+
+  return (
+    <DataContext.Provider value={{
+      employees, absenceReasons, reports, allReports, recurringAbsences,
+      addEmployee, updateEmployee, toggleEmployeeActive,
+      getReportByDate, createOrUpdateReport,
+      addLateEntry, removeLateEntry,
+      addAbsenceEntry, removeAbsenceEntry,
+      setVisitorCount, finalizeReport, reopenReport, deleteReport,
+      setRecurringAbsence, removeRecurringAbsence, getRecurringAbsence,
+    }}>
+      {children}
+    </DataContext.Provider>
   );
-
-  const getReportById = useCallback(
-    (id: string) => reports.find((report) => report.id === id),
-    [reports],
-  );
-
-  const addEmployee = useCallback(
-    async (values: { firstName: string; lastName: string }) => {
-      const firstName = values.firstName.trim();
-      const lastName = values.lastName.trim();
-      if (!firstName || !lastName) {
-        return;
-      }
-
-      const nextEmployee = normalizeEmployee({
-        id: genId(),
-        firstName,
-        lastName,
-        fullName: `${lastName} ${firstName}`.trim(),
-        isActive: true,
-        needsReview: false,
-        importSource: "Ajout mobile",
-        importedAt: new Date().toISOString(),
-      });
-
-      await saveEmployees([nextEmployee, ...employees]);
-    },
-    [employees, saveEmployees],
-  );
-
-  const updateEmployee = useCallback(
-    async (id: string, values: Partial<Employee>) => {
-      await saveEmployees(
-        employees.map((employee) => {
-          if (employee.id !== id) {
-            return employee;
-          }
-
-          const firstName = values.firstName?.trim() ?? employee.firstName;
-          const lastName = values.lastName?.trim() ?? employee.lastName;
-
-          return normalizeEmployee({
-            ...employee,
-            ...values,
-            firstName,
-            lastName,
-            fullName: values.fullName?.trim() || `${lastName} ${firstName}`.trim(),
-          });
-        }),
-      );
-    },
-    [employees, saveEmployees],
-  );
-
-  const toggleEmployeeActive = useCallback(
-    async (id: string) => {
-      await saveEmployees(
-        employees.map((employee) =>
-          employee.id === id
-            ? { ...employee, isActive: !employee.isActive }
-            : employee,
-        ),
-      );
-    },
-    [employees, saveEmployees],
-  );
-
-  const createRecurringAbsence = useCallback(
-    async (values: Omit<RecurringAbsence, "id">) => {
-      const employeeId = values.employeeId.trim();
-      const reasonId = values.reasonId.trim();
-      if (!employeeId || !reasonId) {
-        return { success: false, error: "Employe et motif obligatoires." };
-      }
-
-      if (recurringAbsences.some((entry) => entry.employeeId === employeeId)) {
-        return {
-          success: false,
-          error: "Cet employe est deja configure parmi les absents recurrents.",
-        };
-      }
-
-      await saveRecurringAbsences([
-        ...recurringAbsences,
-        normalizeRecurringAbsence({
-          id: genId(),
-          employeeId,
-          reasonId,
-          comment: values.comment,
-        }),
-      ]);
-
-      return { success: true };
-    },
-    [recurringAbsences, saveRecurringAbsences],
-  );
-
-  const updateRecurringAbsence = useCallback(
-    async (id: string, values: Omit<RecurringAbsence, "id">) => {
-      const employeeId = values.employeeId.trim();
-      const reasonId = values.reasonId.trim();
-      if (!employeeId || !reasonId) {
-        return { success: false, error: "Employe et motif obligatoires." };
-      }
-
-      if (
-        recurringAbsences.some(
-          (entry) => entry.id !== id && entry.employeeId === employeeId,
-        )
-      ) {
-        return {
-          success: false,
-          error: "Cet employe existe deja parmi les absents recurrents.",
-        };
-      }
-
-      await saveRecurringAbsences(
-        recurringAbsences.map((entry) =>
-          entry.id === id
-            ? normalizeRecurringAbsence({ id, ...values })
-            : entry,
-        ),
-      );
-
-      return { success: true };
-    },
-    [recurringAbsences, saveRecurringAbsences],
-  );
-
-  const deleteRecurringAbsence = useCallback(
-    async (id: string) => {
-      await saveRecurringAbsences(
-        recurringAbsences.filter((entry) => entry.id !== id),
-      );
-    },
-    [recurringAbsences, saveRecurringAbsences],
-  );
-
-  const createOrUpdateReport = useCallback(
-    async (date: string, updates: Partial<DailyReport>) => {
-      if (!user) {
-        throw new Error("Utilisateur non connecte.");
-      }
-
-      const existing = rawReports.find((report) => report.date === date);
-
-      if (existing) {
-        const updatedReport = normalizeStoredReport({
-          ...existing,
-          ...updates,
-          introText: buildReportIntroduction(date),
-          updatedAt: new Date().toISOString(),
-        });
-        await saveReports(
-          rawReports.map((report) =>
-            report.id === existing.id ? updatedReport : report,
-          ),
-        );
-        return normalizeReport(updatedReport);
-      }
-
-      const recurringByEmployee = new Map<string, RecurringAbsence>();
-      recurringAbsences.forEach((entry) => recurringByEmployee.set(entry.employeeId, entry));
-      const defaultAbsenceReasonId =
-        getDefaultAbsenceReasonId(absenceReasons) ||
-        absenceReasons.find((reason) => reason.label === DEFAULT_ABSENCE_REASON_LABEL)?.id ||
-        "";
-
-      const defaultAbsences = Array.from(recurringByEmployee.values()).map((entry) =>
-        normalizeAbsenceEntry({
-          id: genId(),
-          employeeId: entry.employeeId,
-          reasonId: entry.reasonId || defaultAbsenceReasonId,
-          comment: entry.comment,
-        }),
-      );
-
-      const nextReport = normalizeStoredReport({
-        id: genId(),
-        date,
-        lateEntries: [],
-        absenceEntries: defaultAbsences,
-        visitorCount: 0,
-        introText: buildReportIntroduction(date),
-        status: "DRAFT",
-        createdBy: user.id,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        ...updates,
-      });
-
-      await saveReports([...rawReports, nextReport]);
-      return normalizeReport(nextReport);
-    },
-    [absenceReasons, rawReports, recurringAbsences, saveReports, user],
-  );
-
-  const addLateEntry = useCallback(
-    async (reportId: string, entry: Omit<LateEntry, "id" | "minutesLate">) => {
-      const report = rawReports.find((candidate) => candidate.id === reportId);
-      if (!report) {
-        return { success: false, error: "Rapport introuvable." };
-      }
-
-      if (report.status === "FINALIZED") {
-        return { success: false, error: "Le rapport est deja finalise." };
-      }
-
-      if (report.lateEntries.some((candidate) => candidate.employeeId === entry.employeeId)) {
-        return { success: false, error: "Cet employe est deja dans les retards." };
-      }
-
-      if (
-        report.absenceEntries.some((candidate) => candidate.employeeId === entry.employeeId)
-      ) {
-        return {
-          success: false,
-          error: "Un employe ne peut pas etre absent et en retard le meme jour.",
-        };
-      }
-
-      const nextEntry = normalizeLateEntry({
-        id: genId(),
-        employeeId: entry.employeeId,
-        arrivalTime: entry.arrivalTime,
-        minutesLate: minutesLateFromArrival(entry.arrivalTime),
-        note: entry.note,
-      });
-
-      await saveReports(
-        rawReports.map((candidate) =>
-          candidate.id !== reportId
-            ? candidate
-            : {
-                ...candidate,
-                lateEntries: [...candidate.lateEntries, nextEntry],
-                updatedAt: new Date().toISOString(),
-              },
-        ),
-      );
-
-      return { success: true };
-    },
-    [rawReports, saveReports],
-  );
-
-  const removeLateEntry = useCallback(
-    async (reportId: string, entryId: string) => {
-      await saveReports(
-        rawReports.map((report) =>
-          report.id !== reportId
-            ? report
-            : {
-                ...report,
-                lateEntries: report.lateEntries.filter(
-                  (entry) => entry.id !== entryId,
-                ),
-                updatedAt: new Date().toISOString(),
-              },
-        ),
-      );
-    },
-    [rawReports, saveReports],
-  );
-
-  const addAbsenceEntry = useCallback(
-    async (reportId: string, entry: Omit<AbsenceEntry, "id">) => {
-      const report = rawReports.find((candidate) => candidate.id === reportId);
-      if (!report) {
-        return { success: false, error: "Rapport introuvable." };
-      }
-
-      if (report.status === "FINALIZED") {
-        return { success: false, error: "Le rapport est deja finalise." };
-      }
-
-      if (
-        report.absenceEntries.some((candidate) => candidate.employeeId === entry.employeeId)
-      ) {
-        return { success: false, error: "Cet employe est deja dans les absences." };
-      }
-
-      if (report.lateEntries.some((candidate) => candidate.employeeId === entry.employeeId)) {
-        return {
-          success: false,
-          error: "Un employe ne peut pas etre absent et en retard le meme jour.",
-        };
-      }
-
-      const nextEntry = normalizeAbsenceEntry({
-        id: genId(),
-        employeeId: entry.employeeId,
-        reasonId: entry.reasonId,
-        comment: entry.comment,
-      });
-
-      await saveReports(
-        rawReports.map((candidate) =>
-          candidate.id !== reportId
-            ? candidate
-            : {
-                ...candidate,
-                absenceEntries: [...candidate.absenceEntries, nextEntry],
-                updatedAt: new Date().toISOString(),
-              },
-        ),
-      );
-
-      return { success: true };
-    },
-    [rawReports, saveReports],
-  );
-
-  const removeAbsenceEntry = useCallback(
-    async (reportId: string, entryId: string) => {
-      await saveReports(
-        rawReports.map((report) =>
-          report.id !== reportId
-            ? report
-            : {
-                ...report,
-                absenceEntries: report.absenceEntries.filter(
-                  (entry) => entry.id !== entryId,
-                ),
-                updatedAt: new Date().toISOString(),
-              },
-        ),
-      );
-    },
-    [rawReports, saveReports],
-  );
-
-  const setVisitorCount = useCallback(
-    async (reportId: string, count: number) => {
-      await saveReports(
-        rawReports.map((report) =>
-          report.id !== reportId
-            ? report
-            : {
-                ...report,
-                visitorCount: Math.max(0, count),
-                updatedAt: new Date().toISOString(),
-              },
-        ),
-      );
-    },
-    [rawReports, saveReports],
-  );
-
-  const finalizeReport = useCallback(
-    async (reportId: string) => {
-      await saveReports(
-        rawReports.map((report) =>
-          report.id !== reportId
-            ? report
-            : {
-                ...report,
-                status: "FINALIZED",
-                updatedAt: new Date().toISOString(),
-              },
-        ),
-      );
-    },
-    [rawReports, saveReports],
-  );
-
-  const reopenReport = useCallback(
-    async (reportId: string) => {
-      await saveReports(
-        rawReports.map((report) =>
-          report.id !== reportId
-            ? report
-            : {
-                ...report,
-                status: "DRAFT",
-                updatedAt: new Date().toISOString(),
-              },
-        ),
-      );
-    },
-    [rawReports, saveReports],
-  );
-
-  const deleteReport = useCallback(
-    async (reportId: string) => {
-      await saveReports(rawReports.filter((report) => report.id !== reportId));
-    },
-    [rawReports, saveReports],
-  );
-
-  const value = useMemo(
-    () => ({
-      ready,
-      employees,
-      absenceReasons,
-      recurringAbsences,
-      reports,
-      allReports,
-      addEmployee,
-      updateEmployee,
-      toggleEmployeeActive,
-      createRecurringAbsence,
-      updateRecurringAbsence,
-      deleteRecurringAbsence,
-      getReportByDate,
-      getReportById,
-      createOrUpdateReport,
-      addLateEntry,
-      removeLateEntry,
-      addAbsenceEntry,
-      removeAbsenceEntry,
-      setVisitorCount,
-      finalizeReport,
-      reopenReport,
-      deleteReport,
-    }),
-    [
-      absenceReasons,
-      addAbsenceEntry,
-      addEmployee,
-      addLateEntry,
-      allReports,
-      createOrUpdateReport,
-      createRecurringAbsence,
-      deleteRecurringAbsence,
-      deleteReport,
-      employees,
-      finalizeReport,
-      getReportByDate,
-      getReportById,
-      ready,
-      recurringAbsences,
-      removeAbsenceEntry,
-      removeLateEntry,
-      reopenReport,
-      reports,
-      setVisitorCount,
-      toggleEmployeeActive,
-      updateEmployee,
-      updateRecurringAbsence,
-    ],
-  );
-
-  return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
 }
 
 export function useData() {

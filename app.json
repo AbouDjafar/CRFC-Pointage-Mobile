@@ -17,23 +17,28 @@
       "supportsTablet": false
     },
     "android": {
-      "package": "com.crfc.pointage"
+      "package": "com.jafdy.crfcpointage"
     },
     "web": {
       "favicon": "./assets/images/icon.png"
     },
     "plugins": [
-      "expo-router",
+      [
+        "expo-router",
+        {
+          "origin": "https://replit.com/"
+        }
+      ],
       "expo-font",
-      "expo-asset"
+      "expo-web-browser"
     ],
     "experiments": {
-      "typedRoutes": true
+      "typedRoutes": true,
+      "reactCompiler": true
     },
     "extra": {
-      "router": {},
       "eas": {
-        "projectId": "10517916-ee97-4f6e-8156-bddde8dec75f"
+        "projectId": "519d7679-f288-482c-8b80-49481dc8dcba"
       }
     }
   }

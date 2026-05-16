@@ -1,282 +1,165 @@
-import { Feather } from "@expo/vector-icons";
-import * as Haptics from "expo-haptics";
-import { useRouter } from "expo-router";
-import React, { useMemo, useState } from "react";
+import { Feather } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
+import { useRouter } from 'expo-router';
+import React, { useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
-  Alert,
-  FlatList,
-  Platform,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+  Alert, FlatList, Platform, StyleSheet, Text, TouchableOpacity, View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ReportCard } from '@/components/ReportCard';
+import { useAuth } from '@/contexts/AuthContext';
+import { useData } from '@/contexts/DataContext';
+import { useColors } from '@/hooks/useColors';
+import { exportExcel } from '@/utils/excelGenerator';
 
-import { ReportCard } from "@/components/ReportCard";
-import { useAuth } from "@/contexts/AuthContext";
-import { useData } from "@/contexts/DataContext";
-import { useColors } from "@/hooks/useColors";
-import { exportExcelToDownloads } from "@/utils/excelGenerator";
+type FilterMode = 'all' | '7d' | '30d' | '90d';
 
-type FilterMode = "all" | "7d" | "30d" | "90d";
+function subtractDays(n: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
-function subtractDays(days: number) {
-  const value = new Date();
-  value.setDate(value.getDate() - days);
-  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(
-    value.getDate(),
-  ).padStart(2, "0")}`;
+function today(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 export default function HistoryScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const { user } = useAuth();
+  const { reports, employees, absenceReasons, deleteReport } = useData();
   const router = useRouter();
-  const { user, allUsers } = useAuth();
-  const { ready, reports, employees, absenceReasons, deleteReport } = useData();
 
-  const [filterMode, setFilterMode] = useState<FilterMode>("30d");
-  const [filterStatus, setFilterStatus] = useState<"all" | "draft" | "finalized">("all");
-  const [exporting, setExporting] = useState(false);
+  const [filterMode, setFilterMode] = useState<FilterMode>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'finalized' | 'draft'>('all');
+  const [exportLoading, setExportLoading] = useState(false);
 
-  const threshold = useMemo(() => {
-    if (filterMode === "7d") return subtractDays(7);
-    if (filterMode === "30d") return subtractDays(30);
-    if (filterMode === "90d") return subtractDays(90);
+  const topPad = Platform.OS === 'web' ? 67 : insets.top;
+  const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
+
+  const dateThreshold = useMemo(() => {
+    if (filterMode === '7d') return subtractDays(7);
+    if (filterMode === '30d') return subtractDays(30);
+    if (filterMode === '90d') return subtractDays(90);
     return null;
   }, [filterMode]);
 
-  const filteredReports = useMemo(() => {
+  const filtered = useMemo(() => {
     let list = [...reports];
-    if (threshold) {
-      list = list.filter((report) => report.date >= threshold);
-    }
-    if (filterStatus === "draft") {
-      list = list.filter((report) => !report.finalized);
-    }
-    if (filterStatus === "finalized") {
-      list = list.filter((report) => report.finalized);
-    }
-    return list.sort((left, right) => right.date.localeCompare(left.date));
-  }, [filterStatus, reports, threshold]);
+    if (dateThreshold) list = list.filter((r) => r.date >= dateThreshold!);
+    if (filterStatus === 'finalized') list = list.filter((r) => r.status === 'FINALIZED');
+    if (filterStatus === 'draft') list = list.filter((r) => r.status === 'DRAFT');
+    return list.sort((a, b) => b.date.localeCompare(a.date));
+  }, [reports, dateThreshold, filterStatus]);
 
-  const topPad = Platform.OS === "web" ? 67 : insets.top;
-  const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
+  const periodStart = dateThreshold ?? (reports.length > 0 ? [...reports].sort((a, b) => a.date.localeCompare(b.date))[0]?.date ?? today() : today());
+  const periodEnd = today();
 
-  const handleDelete = (reportId: string) => {
-    Alert.alert("Supprimer le rapport", "Ce rapport sera retire de l'historique.", [
-      { text: "Annuler", style: "cancel" },
+  const handleDelete = (id: string) => {
+    Alert.alert('Supprimer', 'Supprimer ce rapport définitivement ?', [
+      { text: 'Annuler', style: 'cancel' },
       {
-        text: "Supprimer",
-        style: "destructive",
-        onPress: async () => {
-          await deleteReport(reportId);
-          await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        },
+        text: 'Supprimer', style: 'destructive',
+        onPress: async () => { await deleteReport(id); await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); },
       },
     ]);
   };
 
-  const handleExport = async () => {
-    if (filteredReports.length === 0) {
-      Alert.alert("Aucune donnee", "Aucun rapport ne correspond a ce filtre.");
+  const handleExportExcel = async () => {
+    if (filtered.length === 0) {
+      Alert.alert('Aucune donnée', 'Aucun rapport à exporter pour cette période.');
       return;
     }
-
-    const sorted = [...filteredReports].sort((left, right) => left.date.localeCompare(right.date));
-    const startLabel = sorted[0]?.date ?? "debut";
-    const endLabel = sorted[sorted.length - 1]?.date ?? "fin";
-
-    setExporting(true);
+    if (!user) return;
+    setExportLoading(true);
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    try {
-      const result = await exportExcelToDownloads({
-        reports: sorted,
-        employees,
-        absenceReasons,
-        users: allUsers,
-        startLabel,
-        endLabel,
-      });
-      Alert.alert(
-        "Synthese exportee",
-        `${result.fileName} a ete enregistre dans Telechargements.`,
-      );
-    } catch (error: any) {
-      Alert.alert(
-        "Export impossible",
-        error?.message || "Le fichier Excel n'a pas pu etre enregistre.",
-      );
-    } finally {
-      setExporting(false);
-    }
+    const result = await exportExcel({ reports: filtered, employees, absenceReasons, author: user, periodStart, periodEnd });
+    setExportLoading(false);
+    if (!result.success && result.error) Alert.alert('Erreur', result.error);
   };
 
-  const periodOptions: { key: FilterMode; label: string }[] = [
-    { key: "7d", label: "7 jours" },
-    { key: "30d", label: "30 jours" },
-    { key: "90d", label: "3 mois" },
-    { key: "all", label: "Tout" },
+  const periodFilters: { key: FilterMode; label: string }[] = [
+    { key: 'all', label: 'Tout' },
+    { key: '7d', label: '7j' },
+    { key: '30d', label: '30j' },
+    { key: '90d', label: '3 mois' },
   ];
 
-  const statusOptions: { key: "all" | "draft" | "finalized"; label: string }[] = [
-    { key: "all", label: "Tous" },
-    { key: "draft", label: "Brouillons" },
-    { key: "finalized", label: "Finalises" },
+  const statusFilters: { key: 'all' | 'finalized' | 'draft'; label: string }[] = [
+    { key: 'all', label: 'Tous' },
+    { key: 'finalized', label: 'Finalisés' },
+    { key: 'draft', label: 'Brouillons' },
   ];
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
-      <View style={[styles.header, { paddingTop: topPad + 12 }]}>
+      <View style={[styles.header, { backgroundColor: colors.primary, paddingTop: topPad + 12 }]}>
         <View style={styles.headerRow}>
-          <View style={styles.headerTextWrap}>
-            <Text
-              style={[
-                styles.headerTitle,
-                { color: colors.text, fontFamily: "Inter_700Bold" },
-              ]}
-            >
-              Historique
-            </Text>
-            <Text
-              style={[
-                styles.headerSubtitle,
-                { color: colors.mutedForeground, fontFamily: "Inter_400Regular" },
-              ]}
-            >
-              {filteredReports.length} rapport{filteredReports.length > 1 ? "s" : ""} visible
-              {filteredReports.length > 1 ? "s" : ""}
+          <View>
+            <Text style={[styles.title, { color: '#fff', fontFamily: 'Inter_700Bold' }]}>Historique</Text>
+            <Text style={[styles.subtitle, { color: 'rgba(255,255,255,0.6)', fontFamily: 'Inter_400Regular' }]}>
+              {filtered.length} rapport{filtered.length !== 1 ? 's' : ''} affiché{filtered.length !== 1 ? 's' : ''}
             </Text>
           </View>
           <TouchableOpacity
-            style={[
-              styles.exportButton,
-              {
-                backgroundColor: `${colors.secondary}10`,
-                borderColor: `${colors.secondary}22`,
-                opacity: exporting ? 0.6 : 1,
-              },
-            ]}
-            onPress={handleExport}
-            disabled={exporting}
-            activeOpacity={0.82}
+            style={[styles.exportBtn, { backgroundColor: 'rgba(255,255,255,0.15)', opacity: exportLoading ? 0.6 : 1 }]}
+            onPress={handleExportExcel} disabled={exportLoading} activeOpacity={0.8}
           >
-            {exporting ? (
-              <ActivityIndicator color={colors.secondary} size="small" />
-            ) : (
-              <>
-                <Feather name="download" size={16} color={colors.secondary} />
-                <Text
-                  style={[
-                    styles.exportButtonText,
-                    { color: colors.secondary, fontFamily: "Inter_600SemiBold" },
-                  ]}
-                >
-                  Excel
-                </Text>
-              </>
-            )}
+            <Feather name="download" size={16} color="#fff" />
+            <Text style={[styles.exportBtnText, { color: '#fff', fontFamily: 'Inter_600SemiBold' }]}>
+              {exportLoading ? '...' : 'Excel'}
+            </Text>
           </TouchableOpacity>
-        </View>
-
-        <View style={styles.filterGroup}>
-          <View style={styles.filterRow}>
-            {periodOptions.map((option) => {
-              const selected = option.key === filterMode;
-              return (
-                <TouchableOpacity
-                  key={option.key}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: selected ? `${colors.primary}14` : colors.card,
-                      borderColor: selected ? `${colors.primary}30` : colors.border,
-                    },
-                  ]}
-                  onPress={() => setFilterMode(option.key)}
-                >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      {
-                        color: selected ? colors.primary : colors.mutedForeground,
-                        fontFamily: selected ? "Inter_600SemiBold" : "Inter_400Regular",
-                      },
-                    ]}
-                  >
-                    {option.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-          <View style={styles.filterRow}>
-            {statusOptions.map((option) => {
-              const selected = option.key === filterStatus;
-              return (
-                <TouchableOpacity
-                  key={option.key}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: selected ? `${colors.accent}20` : colors.card,
-                      borderColor: selected ? `${colors.accent}45` : colors.border,
-                    },
-                  ]}
-                  onPress={() => setFilterStatus(option.key)}
-                >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      {
-                        color: selected ? colors.accentForeground : colors.mutedForeground,
-                        fontFamily: selected ? "Inter_600SemiBold" : "Inter_400Regular",
-                      },
-                    ]}
-                  >
-                    {option.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
         </View>
       </View>
 
-      {!ready ? (
-        <View style={styles.centered}>
-          <ActivityIndicator color={colors.primary} size="large" />
+      <View style={[styles.filtersContainer, { backgroundColor: colors.card, borderBottomColor: colors.border }]}>
+        <View style={styles.filterRow}>
+          {periodFilters.map((f) => (
+            <TouchableOpacity key={f.key}
+              style={[styles.filterChip, { borderColor: filterMode === f.key ? colors.primary : 'transparent', backgroundColor: filterMode === f.key ? colors.primary + '12' : colors.muted }]}
+              onPress={() => setFilterMode(f.key)} activeOpacity={0.7}
+            >
+              <Text style={[styles.filterText, { color: filterMode === f.key ? colors.primary : colors.mutedForeground, fontFamily: filterMode === f.key ? 'Inter_600SemiBold' : 'Inter_400Regular' }]}>
+                {f.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+          <View style={[styles.divider, { backgroundColor: colors.border }]} />
+          {statusFilters.map((f) => (
+            <TouchableOpacity key={f.key}
+              style={[styles.filterChip, { borderColor: filterStatus === f.key ? colors.accent : 'transparent', backgroundColor: filterStatus === f.key ? colors.accent + '15' : colors.muted }]}
+              onPress={() => setFilterStatus(f.key)} activeOpacity={0.7}
+            >
+              <Text style={[styles.filterText, { color: filterStatus === f.key ? colors.accent : colors.mutedForeground, fontFamily: filterStatus === f.key ? 'Inter_600SemiBold' : 'Inter_400Regular' }]}>
+                {f.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
         </View>
-      ) : filteredReports.length === 0 ? (
-        <View style={styles.centered}>
-          <Feather name="archive" size={48} color={colors.border} />
-          <Text
-            style={[styles.emptyTitle, { color: colors.text, fontFamily: "Inter_700Bold" }]}
-          >
-            Aucun rapport
-          </Text>
-          <Text
-            style={[
-              styles.emptyText,
-              { color: colors.mutedForeground, fontFamily: "Inter_400Regular" },
-            ]}
-          >
-            Aucun rapport ne correspond aux filtres choisis.
+      </View>
+
+      {filtered.length === 0 ? (
+        <View style={styles.empty}>
+          <Feather name="archive" size={52} color={colors.border} />
+          <Text style={[styles.emptyTitle, { color: colors.text, fontFamily: 'Inter_600SemiBold' }]}>Aucun rapport</Text>
+          <Text style={[styles.emptyText, { color: colors.mutedForeground, fontFamily: 'Inter_400Regular' }]}>
+            Aucun rapport ne correspond aux filtres sélectionnés
           </Text>
         </View>
       ) : (
         <FlatList
-          data={filteredReports}
-          keyExtractor={(item) => item.id}
-          contentContainerStyle={[styles.list, { paddingBottom: bottomPad + 24 }]}
+          data={filtered}
+          keyExtractor={(r) => r.id}
+          contentContainerStyle={[styles.list, { paddingBottom: bottomPad + 96 }]}
           showsVerticalScrollIndicator={false}
           renderItem={({ item }) => (
             <ReportCard
-              report={item}
-              onPress={() => router.push({ pathname: "/report/[id]", params: { id: item.id } })}
-              onDelete={user?.role === "ADMIN" ? () => handleDelete(item.id) : undefined}
+              report={item} employees={employees}
+              onPress={() => router.push({ pathname: '/report/[id]', params: { id: item.id } })}
+              onDelete={user?.role === 'ADMIN' ? () => handleDelete(item.id) : undefined}
             />
           )}
         />
@@ -287,73 +170,19 @@ export default function HistoryScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  header: {
-    paddingHorizontal: 16,
-    paddingBottom: 12,
-    gap: 14,
-  },
-  headerRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 12,
-  },
-  headerTextWrap: {
-    flex: 1,
-    gap: 4,
-  },
-  headerTitle: {
-    fontSize: 25,
-  },
-  headerSubtitle: {
-    fontSize: 13,
-  },
-  exportButton: {
-    minHeight: 42,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    borderWidth: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  exportButtonText: {
-    fontSize: 13,
-  },
-  filterGroup: {
-    gap: 8,
-  },
-  filterRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-  },
-  chip: {
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  chipText: {
-    fontSize: 12,
-  },
-  centered: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 28,
-    gap: 10,
-  },
-  emptyTitle: {
-    fontSize: 20,
-  },
-  emptyText: {
-    textAlign: "center",
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  list: {
-    paddingHorizontal: 16,
-    paddingTop: 4,
-  },
+  header: { paddingHorizontal: 20, paddingBottom: 16 },
+  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  title: { fontSize: 22 },
+  subtitle: { fontSize: 13, marginTop: 2 },
+  exportBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
+  exportBtnText: { fontSize: 13 },
+  filtersContainer: { borderBottomWidth: StyleSheet.hairlineWidth },
+  filterRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, gap: 6, flexWrap: 'wrap' },
+  filterChip: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 16, borderWidth: 1.5 },
+  filterText: { fontSize: 13 },
+  divider: { width: 1, height: 20, marginHorizontal: 2 },
+  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 40 },
+  emptyTitle: { fontSize: 18 },
+  emptyText: { fontSize: 14, textAlign: 'center' },
+  list: { padding: 16 },
 });

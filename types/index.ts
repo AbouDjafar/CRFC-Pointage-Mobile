@@ -1,13 +1,13 @@
-export type UserRole = "ADMIN" | "AGENT";
-export type ReportStatus = "DRAFT" | "FINALIZED";
+export type UserRole = 'ADMIN' | 'AGENT';
+export type ReportStatus = 'DRAFT' | 'FINALIZED';
 
 export interface User {
   id: string;
   firstName: string;
   lastName: string;
   email: string;
-  password: string;
   jobTitle: string;
+  password: string;
   role: UserRole;
   isActive: boolean;
   createdAt: string;
@@ -21,8 +21,9 @@ export interface Employee {
   lastName: string;
   isActive: boolean;
   needsReview: boolean;
-  importSource?: string | null;
-  importedAt?: string | null;
+  importSource: string;
+  importedAt: string;
+  createdAt: string;
 }
 
 export interface AbsenceReason {
@@ -55,25 +56,12 @@ export interface AbsenceEntry {
 export interface DailyReport {
   id: string;
   date: string;
+  status: ReportStatus;
   lateEntries: LateEntry[];
   absenceEntries: AbsenceEntry[];
   visitorCount: number;
   introText: string;
-  status: ReportStatus;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
-  pdfPath?: string | null;
-}
-
-export interface ReportSummaryMetrics {
-  totalLate: number;
-  totalAbsence: number;
-  totalVisitors: number;
-  totalIncidents: number;
-  totalLateMinutes: number;
-  uniqueLateEmployees: number;
-  uniqueAbsentEmployees: number;
-  averageLateMinutes: number;
-  averageArrivalMinutes: number;
 }

@@ -1,0 +1,27 @@
+kind = "mobile"
+previewPath = "/"
+title = "CRFC Pointage"
+version = "1.0.0"
+id = "artifacts/crfc-pointage"
+router = "expo-domain"
+
+[[integratedSkills]]
+name = "expo"
+version = "1.0.0"
+
+[[services]]
+ensurePreviewReachable = "/status"
+name = "expo"
+paths = [ "/" ]
+localPort = 23048
+
+[services.development]
+run = "pnpm --filter @workspace/crfc-pointage run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/crfc-pointage", "run", "build" ]
+run = [ "pnpm", "--filter", "@workspace/crfc-pointage", "run", "serve" ]
+
+[services.env]
+PORT = "23048"
+BASE_PATH = "/"
